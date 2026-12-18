@@ -15,6 +15,8 @@
 - Request metadata limits for payload size, header count, and target length.
 - Bounded client tracking with idle-entry cleanup.
 - Basic atomic statistics.
+- Hybrid logging: per-request event records and per-IP/per-second summaries.
+- Bounded log-file rotation and configurable repeated-rejection suspicion signals.
 - Thread-safe rate-limiter access.
 
 ## Repository layout
@@ -84,6 +86,43 @@ The example's request loop is an integration sketch: MiniShield does not open so
 - `target_length`: request-target length in bytes.
 
 MiniShield checks these values; it is not a protocol parser. Enforce parser-level limits while reading data too, so oversized input is rejected before it is fully buffered.
+
+
+## Hybrid IP logging (v0.2.0)
+
+Logging is opt-in. Configure it before `protect()`:
+
+```cpp
+#include <minishield/minishield.hpp>
+
+int main() {
+    ms::Shield shield;
+
+    shield.rate_limit(20.0, 5.0)
+          .max_clients(1024)
+          .log_to("logs/minishield.log", 8U * 1024U * 1024U)
+          .suspicion_threshold(10, 5);
+
+    shield.protect();
+
+    // For each parsed request:
+    // shield.admit(validated_client_ip, request_metadata);
+
+    // Optional: persist the current per-second summaries now.
+    shield.flush_logs();
+}
+```
+
+The hybrid logger writes two record types to a tab-separated log:
+
+- `EVENT`: one record per admitted, rate-limited, or invalid request, timestamped in UTC to the second.
+- `IP_SECOND`: a summary for each tracked client and completed second, with request, accepted, rejected, and invalid counts.
+
+A `SUSPICIOUS_ACTIVITY` event is emitted once when a client reaches the configured number of rate-limited requests inside the rolling time window. This is a heuristic signal, not proof of an attack and not an automatic block.
+
+The log writer rotates the current file to `.1` when the configured size limit would be exceeded. The parent directory must already exist. Logging is synchronous and performs file I/O on the request path; it is intentionally simple and dependency-free, so applications with strict latency requirements should provide an asynchronous logging layer outside MiniShield. Call `flush_logs()` during orderly shutdown to write the final partial-second summaries.
+
+Client keys are capped and sanitized in log output. Supply a stable, server-validated client identity; do not trust arbitrary forwarded-IP headers. Logs may contain client IP addresses, so protect their filesystem permissions and retention.
 
 ## Build and test
 
