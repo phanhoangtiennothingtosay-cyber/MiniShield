@@ -28,7 +28,8 @@ public:
         if (ec) return false;
 
         const std::size_t needed = line.size() + 1U;
-        if (current > 0U && needed > max_bytes_ - (current > max_bytes_ ? max_bytes_ : current)) {
+        if (needed > max_bytes_) return false;
+        if (current > max_bytes_ || needed > max_bytes_ - current) {
             rotate_locked();
         }
 
