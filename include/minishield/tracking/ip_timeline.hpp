@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -56,17 +57,24 @@ public:
         else if (accepted) ++entry.current.accepted;
         else ++entry.current.rejected;
 
+        while (!entry.rejections.empty() &&
+               second - entry.rejections.front().first >=
+                   static_cast<std::int64_t>(suspicion_window_)) {
+            entry.rejection_total -= entry.rejections.front().second;
+            entry.rejections.pop_front();
+        }
+
         if (!accepted && !invalid) {
-            entry.rejections.push_back(second);
-            while (!entry.rejections.empty() &&
-                   second - entry.rejections.front() >=
-                       static_cast<std::int64_t>(suspicion_window_)) {
-                entry.rejections.pop_front();
+            if (!entry.rejections.empty() && entry.rejections.back().first == second) {
+                ++entry.rejections.back().second;
+            } else {
+                entry.rejections.emplace_back(second, 1U);
             }
+            ++entry.rejection_total;
         }
 
         const bool now_suspicious = suspicion_count_ > 0 &&
-            entry.rejections.size() >= suspicion_count_;
+            entry.rejection_total >= suspicion_count_;
         const bool newly_suspicious = now_suspicious && !entry.suspicious;
         entry.suspicious = now_suspicious;
         return newly_suspicious;
@@ -97,7 +105,8 @@ public:
 private:
     struct Entry {
         IpSecondSnapshot current{};
-        std::deque<std::int64_t> rejections;
+        std::deque<std::pair<std::int64_t, std::uint64_t>> rejections;
+        std::uint64_t rejection_total = 0;
         std::int64_t last_second = 0;
         bool suspicious = false;
     };
