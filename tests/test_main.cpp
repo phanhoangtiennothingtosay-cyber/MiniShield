@@ -1,10 +1,17 @@
 #include <minishield/minishield.hpp>
 
-#include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#define CHECK(condition) do { \\
+    if (!(condition)) { \\
+        std::cerr << "CHECK failed at line " << __LINE__ << ": " #condition "\\n"; \\
+        std::exit(EXIT_FAILURE); \\
+    } \\
+} while (false)
 
 int main() {
     using namespace minishield;
@@ -15,21 +22,21 @@ int main() {
     rate_config.max_clients = 16;
 
     RateLimiter limiter(rate_config);
-    assert(limiter.allow("client-A"));
-    assert(limiter.allow("client-A"));
-    assert(limiter.allow("client-A"));
-    assert(!limiter.allow("client-A"));
-    assert(limiter.allow("client-B"));
+    CHECK(limiter.allow("client-A"));
+    CHECK(limiter.allow("client-A"));
+    CHECK(limiter.allow("client-A"));
+    CHECK(!limiter.allow("client-A"));
+    CHECK(limiter.allow("client-B"));
 
     RequestGuard guard;
     RequestMetadata request;
     request.payload_size = 1024;
     request.header_count = 10;
     request.target_length = 100;
-    assert(guard.inspect(request) == GuardResult::Accepted);
+    CHECK(guard.inspect(request) == GuardResult::Accepted);
 
     request.payload_size = 2U * 1024U * 1024U;
-    assert(guard.inspect(request) == GuardResult::PayloadTooLarge);
+    CHECK(guard.inspect(request) == GuardResult::PayloadTooLarge);
 
     Shield shield;
     shield.rate_limit(30.0, 10.0)
@@ -37,20 +44,20 @@ int main() {
           .max_payload(1024U * 1024U)
           .max_headers(64)
           .max_target(8192);
-    assert(shield.protect());
+    CHECK(shield.protect());
 
     RequestMetadata valid_request;
     valid_request.payload_size = 512;
     valid_request.header_count = 8;
     valid_request.target_length = 128;
-    assert(shield.admit("client-C", valid_request));
+    CHECK(shield.admit("client-C", valid_request));
 
     valid_request.payload_size = 2U * 1024U * 1024U;
-    assert(!shield.admit("client-C", valid_request));
+    CHECK(!shield.admit("client-C", valid_request));
 
     const auto stats = limiter.statistics();
-    assert(stats.accepted == 4);
-    assert(stats.rejected == 1);
+    CHECK(stats.accepted == 4);
+    CHECK(stats.rejected == 1);
 
     // Concurrent callers share one limiter safely.
     RateLimitConfig concurrent_config;
@@ -71,7 +78,7 @@ int main() {
         worker.join();
     }
 
-    assert(concurrent_limiter.statistics().accepted == 400);
+    CHECK(concurrent_limiter.statistics().accepted == 400);
 
     std::cout << "MiniShield v0.1.0: all tests passed\n";
     return 0;
