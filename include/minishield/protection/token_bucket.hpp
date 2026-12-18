@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace minishield {
 
@@ -21,7 +22,7 @@ public:
         Clock::time_point now = Clock::now()) noexcept {
         refill(now);
 
-        if (cost <= 0.0 || tokens_ < cost) {
+        if (!std::isfinite(cost) || cost <= 0.0 || tokens_ < cost) {
             return false;
         }
 
