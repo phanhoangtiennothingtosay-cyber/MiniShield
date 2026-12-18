@@ -70,8 +70,8 @@ private:
 
     static std::string sanitize(std::string_view value) {
         std::string result;
-        result.reserve(value.size());
-        for (unsigned char ch : value) {
+        result.reserve(value.size() < 128 ? value.size() : 128);
+        for (unsigned char ch : value.substr(0, 128)) {
             if (ch == '\t' || ch == '\n' || ch == '\r') result.push_back('_');
             else result.push_back(static_cast<char>(ch));
         }
