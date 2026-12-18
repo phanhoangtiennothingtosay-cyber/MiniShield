@@ -1,0 +1,467 @@
+# MiniShield API Reference
+
+**Version:** v0.2.0  
+**Language:** C++20  
+**Distribution:** Header-only, zero third-party dependencies
+
+This document describes the public API exposed by `<minishield/minishield.hpp>`, including configuration, request checks, rate limiting, statistics, and hybrid logging.
+
+> MiniShield provides application-level request admission controls. It is not a network server, protocol parser, WAF, or complete DDoS mitigation service. It cannot prevent an upstream link from being saturated.
+
+## 1. Include and namespace
+
+The recommended include is:
+
+```cpp
+#include <minishield/minishield.hpp>
+```
+
+The canonical namespace is `minishield`. The shorter alias `ms` is also provided:
+
+```cpp
+minishield::Shield shield;
+// Equivalent:
+ms::Shield shield;
+```
+
+## 2. Typical lifecycle
+
+Configure a `Shield` before starting request-processing threads. Call `protect()` once, then call `admit()` or `allow()` for each request.
+
+```cpp
+#include <minishield/minishield.hpp>
+
+int main() {
+    ms::Shield shield;
+
+    shield.rate_limit(30.0, 10.0)
+          .max_clients(2048)
+          .max_payload(1024U * 1024U)
+          .max_headers(64)
+          .max_target(8192)
+          .log_to("logs/minishield.log")
+          .suspicion_threshold(10, 5);
+
+    shield.protect();
+
+    ms::RequestMetadata request{
+        .payload_size = 512,
+        .header_count = 8,
+        .target_length = 120
+    };
+
+    const bool accepted = shield.admit("client-001", request);
+    if (accepted) {
+        // Continue application processing.
+    } else {
+        // Reject the request before expensive application work.
+    }
+
+    shield.flush_logs();
+}
+```
+
+All configuration methods return `Shield&`, so they can be chained. Configuration methods called after `protect()` throw `std::logic_error`.
+
+## 3. Shield configuration API
+
+### `rate_limit(double capacity, double refill_per_second)`
+
+Configures a per-client token bucket.
+
+- `capacity`: maximum number of tokens held by one client's bucket; also the maximum burst allowance.
+- `refill_per_second`: number of tokens replenished per second.
+- Each call to `Shield::allow()` or `Shield::admit()` consumes exactly one token.
+- A request is rate-limited when its client's bucket does not have one token available.
+
+Example:
+
+```cpp
+shield.rate_limit(30.0, 10.0);
+```
+
+This permits a burst of up to 30 requests for a new client, then replenishes at 10 requests per second. It is a token-bucket policy, not a strict fixed-window counter.
+
+Both values must be finite and greater than zero. If the underlying `RateLimitConfig` contains any invalid rate-limiter setting, the current implementation normalizes the entire rate-limit configuration back to its defaults.
+
+### `max_clients(std::size_t count)`
+
+Sets the maximum number of client keys tracked simultaneously.
+
+- Default: `4096`.
+- A value of zero is invalid in the underlying rate-limiter configuration and causes that configuration to fall back to defaults.
+- When the table is full, MiniShield removes expired clients; if it is still full, a new client is rejected.
+- Existing tracked clients can continue to be evaluated.
+
+Example:
+
+```cpp
+shield.max_clients(2048);
+```
+
+### `max_payload(std::size_t bytes)`
+
+Sets the maximum accepted `RequestMetadata::payload_size`, measured in bytes.
+
+- Default: `1 MiB` (`1U * 1024U * 1024U`).
+- A payload larger than the limit is invalid.
+- A value of zero permits only a payload size of zero.
+
+```cpp
+shield.max_payload(512U * 1024U); // 512 KiB
+```
+
+### `max_headers(std::size_t count)`
+
+Sets the maximum accepted number of parsed headers.
+
+- Default: `64`.
+- A count greater than the limit is invalid.
+- A value of zero permits only zero headers.
+
+```cpp
+shield.max_headers(48);
+```
+
+### `max_target(std::size_t bytes)`
+
+Sets the maximum accepted request-target length, measured in bytes.
+
+- Default: `8192`.
+- A length greater than the limit is invalid.
+- A value of zero permits only an empty target.
+
+```cpp
+shield.max_target(4096);
+```
+
+### `protect()`
+
+Finalizes the configuration and constructs the internal rate limiter and optional logger.
+
+```cpp
+if (!shield.protect()) {
+    // Initialization did not report success.
+}
+```
+
+In v0.2.0, `protect()` returns `true` after initialization and is idempotent: calling it again on an already initialized object returns `true`. Allocation or logger-construction exceptions may still propagate. Call it during startup, before concurrent request processing.
+
+### `log_to(std::string path, std::size_t max_file_bytes = 8U * 1024U * 1024U)`
+
+Enables hybrid logging.
+
+- `path`: destination log file.
+- `max_file_bytes`: maximum size of the active log file before rotation; default is 8 MiB.
+- The parent directory must already exist.
+- Logging is opt-in; without this call no event log is created.
+- A size limit of zero makes the writer refuse writes.
+- A single log line larger than the configured limit is refused.
+
+```cpp
+shield.log_to("logs/minishield.log", 8U * 1024U * 1024U);
+```
+
+When the next line would exceed the limit, the active file is rotated to `<path>.1`; the previous `.1` is removed. This is a single-backup rotation policy, not multi-generation archival.
+
+**Performance note:** writes are synchronous and flushed per line on the request path. Disk I/O can therefore add latency. For high-throughput or latency-sensitive services, use an asynchronous logging layer in the surrounding application or disable MiniShield logging.
+
+**Error-reporting limitation:** v0.2.0 does not expose a public logging error/status counter. File-open, rotation, and write failures can result in missing log records without changing the admission result.
+
+### `suspicion_threshold(std::uint64_t rejected_count, std::uint64_t window_seconds)`
+
+Configures the repeated-rate-limit heuristic used by the hybrid logger.
+
+- Default: `10` rate-limited requests within `5` seconds.
+- The counter applies to rate-limited rejections, not invalid request metadata.
+- A zero window is normalized to one second.
+- A threshold of zero disables suspicion markers.
+- When a tracked client first reaches the threshold, the logger emits `SUSPICIOUS_ACTIVITY`.
+
+```cpp
+shield.suspicion_threshold(20, 10); // 20 rate-limited requests in 10 seconds
+```
+
+The marker is emitted only on the first threshold crossing for that tracked client entry. In v0.2.0, the marker state is not reset when the rolling rejection count later falls below the threshold. The signal is a heuristic, not proof of malicious activity, and does not automatically block a client.
+
+## 4. Request data types
+
+### `RequestMetadata`
+
+The server supplies metadata after parsing a request:
+
+```cpp
+struct RequestMetadata {
+    std::size_t payload_size = 0;
+    std::size_t header_count = 0;
+    std::size_t target_length = 0;
+};
+```
+
+| Field | Meaning |
+|---|---|
+| `payload_size` | Body/payload size in bytes |
+| `header_count` | Number of parsed headers |
+| `target_length` | Request-target length in bytes |
+
+MiniShield does not parse HTTP or any other protocol. Your server must populate these fields accurately. Enforce parser and streaming limits while reading input as well; a post-parse metadata check cannot undo memory already consumed by an oversized request.
+
+### `GuardResult`
+
+`RequestGuard::inspect()` returns one of:
+
+- `GuardResult::Accepted`
+- `GuardResult::PayloadTooLarge`
+- `GuardResult::TooManyHeaders`
+- `GuardResult::TargetTooLarge`
+
+The first failing condition is returned in this order: payload size, header count, then target length.
+
+## 5. Request admission methods
+
+### `bool admit(std::string_view client_key, const RequestMetadata& request)`
+
+Performs metadata validation first, then rate limiting.
+
+```cpp
+ms::RequestMetadata metadata{
+    .payload_size = 512,
+    .header_count = 8,
+    .target_length = 120
+};
+
+if (shield.admit("192.0.2.10", metadata)) {
+    handle_request();
+} else {
+    reject_request();
+}
+```
+
+Behavior:
+
+1. If `protect()` has not been called, returns `false`.
+2. If metadata exceeds a configured limit, increments the invalid statistic, emits `INVALID_REQUEST` when logging is enabled, and returns `false`.
+3. Otherwise consumes one token for the client.
+4. Returns `true` when admitted; otherwise returns `false` for a rate-limited or capacity-rejected client.
+
+### `bool allow(std::string_view client_key)`
+
+A simpler admission check when the caller does not need metadata limits.
+
+```cpp
+if (shield.allow("client-001")) {
+    handle_request();
+}
+```
+
+It uses the same per-client token bucket and consumes one token per call. It does not inspect payload size, header count, or target length.
+
+An empty client key, a key longer than the internal maximum (128 bytes by default), or an invalid rate-limit input is rejected and counted as invalid by the rate limiter. The current Shield logging adapter records a false result from `allow()` as `RATE_LIMITED`; therefore, for invalid client keys, the event label can differ from the statistics classification.
+
+### `GuardResult inspect(const RequestMetadata& request) const noexcept`
+
+Checks only the metadata limits and does not consume a rate-limit token.
+
+```cpp
+const auto result = shield.inspect(metadata);
+if (result != ms::GuardResult::Accepted) {
+    reject_request();
+}
+```
+
+This method does not increment the Shield statistics or write a log event. Use `admit()` when you want the combined metadata and rate-limit decision with statistics/logging.
+
+## 6. Statistics and tracking
+
+### `StatisticsSnapshot statistics() const noexcept`
+
+Returns a snapshot with these counters:
+
+| Field | Meaning |
+|---|---|
+| `accepted` | Requests admitted by the rate limiter |
+| `rejected` | Requests rejected by rate limiting or client-capacity pressure |
+| `invalid` | Invalid metadata or invalid rate-limiter inputs |
+| `evicted` | Client entries removed after their idle timeout |
+
+```cpp
+const auto stats = shield.statistics();
+
+std::cout << "Accepted: " << stats.accepted << '\\n';
+std::cout << "Rejected: " << stats.rejected << '\\n';
+std::cout << "Invalid:  " << stats.invalid << '\\n';
+std::cout << "Evicted:  " << stats.evicted << '\\n';
+```
+
+Counters use atomic operations. The snapshot is not a transactional view across all four counters while requests are concurrently arriving.
+
+### `std::size_t tracked_clients() const`
+
+Returns the current number of client entries in the rate limiter.
+
+```cpp
+std::cout << "Tracked clients: " << shield.tracked_clients() << '\\n';
+```
+
+Expired clients are cleaned when a new client needs a slot and the table is full. This is not a background timer.
+
+### `void flush_logs()`
+
+Writes the current partial-second per-client summaries immediately.
+
+```cpp
+shield.flush_logs();
+```
+
+Call this during orderly shutdown if logging is enabled. The `Shield` destructor also flushes the logger. Do not destroy a `Shield` while other threads are still calling its methods.
+
+## 7. Hybrid log format
+
+Each record is tab-separated and timestamped in UTC with one-second precision.
+
+### Event records
+
+```text
+2026-12-18T05:48:48Z    EVENT    192.0.2.10    REQUEST_ACCEPTED
+2026-12-18T05:48:48Z    EVENT    192.0.2.10    RATE_LIMITED
+2026-12-18T05:48:48Z    EVENT    192.0.2.10    INVALID_REQUEST
+2026-12-18T05:48:48Z    EVENT    192.0.2.10    SUSPICIOUS_ACTIVITY
+```
+
+Possible event names are `REQUEST_ACCEPTED`, `RATE_LIMITED`, `INVALID_REQUEST`, and `SUSPICIOUS_ACTIVITY`.
+
+### Per-IP/per-second summaries
+
+```text
+2026-12-18T05:48:48Z    IP_SECOND    192.0.2.10    requests=6 accepted=2 rejected=4 invalid=0
+```
+
+A summary is written when a later event advances the timeline to another second, or when `flush_logs()` / the destructor flushes the current partial second. If no later request arrives, the last partial-second summary remains pending until flush or destruction.
+
+Client keys are truncated to at most 128 bytes for log output, and tab/newline/carriage-return characters are replaced with underscores. Use a stable, server-validated client identity. Do not blindly trust arbitrary client-provided forwarding headers. Log files may contain IP addresses; protect their permissions and retention.
+
+## 8. Defaults
+
+| Setting | Default |
+|---|---:|
+| Token-bucket capacity | 20 tokens |
+| Refill rate | 5 tokens/second |
+| Maximum tracked clients | 4096 |
+| Maximum client-key length | 128 bytes |
+| Client idle timeout | 120 seconds |
+| Maximum payload | 1 MiB |
+| Maximum headers | 64 |
+| Maximum target length | 8192 bytes |
+| Logging | Disabled |
+| Maximum active log size | 8 MiB |
+| Suspicion threshold | 10 rate-limited requests |
+| Suspicion window | 5 seconds |
+
+The client-key length and idle-timeout defaults belong to the lower-level `RateLimitConfig`; v0.2.0 does not expose dedicated `Shield` setter methods for them.
+
+## 9. Lower-level components
+
+Most applications should use `ms::Shield`. The following types are also available through the umbrella header for advanced integrations.
+
+### `RateLimitConfig` and `RateLimiter`
+
+```cpp
+ms::RateLimitConfig config;
+config.capacity = 50.0;
+config.refill_per_second = 5.0;
+config.max_clients = 1000;
+
+ms::RateLimiter limiter(config);
+
+const bool accepted = limiter.allow("client-001");
+const auto stats = limiter.statistics();
+const auto count = limiter.tracked_clients();
+limiter.clear();
+```
+
+The lower-level `RateLimiter::allow(client_key, cost)` accepts an optional cost (default `1.0`). A cost must be finite, positive, and no greater than the bucket capacity. Invalid keys/costs are counted as invalid. The limiter is thread-safe for concurrent calls.
+
+`RateLimitConfig` defaults:
+
+- `capacity = 20.0`
+- `refill_per_second = 5.0`
+- `max_clients = 4096`
+- `max_key_length = 128`
+- `idle_timeout = 120` seconds
+
+If any of these rate-limit settings is invalid, the current implementation replaces the entire config with default values.
+
+### `GuardConfig` and `RequestGuard`
+
+```cpp
+ms::GuardConfig config;
+config.max_payload_size = 1024U * 1024U;
+config.max_header_count = 64;
+config.max_target_length = 8192;
+
+ms::RequestGuard guard(config);
+const auto result = guard.inspect(metadata);
+```
+
+### `TokenBucket`
+
+A low-level token bucket is available for custom admission logic:
+
+```cpp
+ms::TokenBucket bucket(10.0, 2.0); // capacity 10, refill 2 tokens/second
+if (bucket.consume(1.0)) {
+    // One token was consumed.
+}
+```
+
+Callers constructing `TokenBucket` directly are responsible for supplying valid positive finite capacity and refill values. Prefer `RateLimiter` or `Shield` for validated configuration.
+
+## 10. Thread-safety and lifecycle
+
+- `RateLimiter` serializes client-map and token-bucket operations with a mutex; statistics use atomics.
+- `EventLogger` serializes its timeline and writes with a mutex.
+- Configure a `Shield` before starting worker threads. Do not mutate configuration after `protect()`.
+- Keep the `Shield` alive until all request-processing threads have stopped.
+- Logging is synchronous; thread safety does not imply non-blocking I/O.
+- A limiter instance is process-local. Multiple processes or machines do not share buckets or counters.
+
+## 11. Integration checklist
+
+1. Create one long-lived `ms::Shield` for the intended protection scope.
+2. Set limits based on the server's actual protocol and application requirements.
+3. Call `protect()` once during startup.
+4. Parse requests with independent parser limits and timeouts.
+5. Supply a stable, trusted client key and accurate metadata.
+6. Call `admit()` before expensive application work.
+7. Treat rejection as an application decision; return an appropriate response in your server layer.
+8. If enabled, ensure the log directory exists and protect log files.
+9. Stop worker threads before destroying the `Shield`; call `flush_logs()` during orderly shutdown.
+
+## 12. Build and test
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 1
+ctest --test-dir build --output-on-failure
+```
+
+MiniShield is header-only. The CMake target is `MiniShield::MiniShield`:
+
+```cmake
+add_subdirectory(path/to/MiniShield)
+target_link_libraries(your_app PRIVATE MiniShield::MiniShield)
+```
+
+For a manual include-path integration, add the repository's `include/` directory and compile as C++20.
+
+## 13. Scope and limitations
+
+MiniShield helps an application reject excessive or malformed requests after the surrounding server has identified a client and parsed enough metadata. It does not provide:
+
+- Socket handling, HTTP parsing, TLS, connection management, or request routing.
+- Distributed/shared rate limiting across workers or hosts.
+- A guarantee against volumetric DDoS or upstream bandwidth exhaustion.
+- Automatic bans, IP reputation, or proof that a client is malicious.
+- Asynchronous logging or a public logging-failure reporting API in v0.2.0.
+
+Deploy it alongside parser-level limits, connection caps, timeouts, reverse-proxy controls, and upstream network protection.
