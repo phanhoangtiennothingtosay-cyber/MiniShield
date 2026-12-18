@@ -2,18 +2,30 @@
 
 #include "minishield/core/config.hpp"
 #include "minishield/core/types.hpp"
+#include "minishield/logging/event_logger.hpp"
 #include "minishield/protection/rate_limiter.hpp"
 #include "minishield/protection/request_guard.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace minishield {
 
 class Shield {
 public:
     Shield() = default;
+
+    ~Shield() {
+        if (logger_) logger_->flush();
+    }
+
+    Shield(const Shield&) = delete;
+    Shield& operator=(const Shield&) = delete;
 
     Shield& rate_limit(double capacity, double refill_per_second) {
         ensure_configurable();
@@ -46,19 +58,47 @@ public:
         return *this;
     }
 
-    // Finalizes configuration. Call once before handling requests.
+    // Enables hybrid event + per-IP/per-second logging.
+    Shield& log_to(std::string path,
+                   std::size_t max_file_bytes = 8U * 1024U * 1024U) {
+        ensure_configurable();
+        log_path_ = std::move(path);
+        log_max_file_bytes_ = max_file_bytes;
+        return *this;
+    }
+
+    // Mark an IP suspicious after this many rejected requests in the window.
+    // This is a heuristic signal, not proof of malicious activity.
+    Shield& suspicion_threshold(std::uint64_t rejected_count,
+                                std::uint64_t window_seconds) {
+        ensure_configurable();
+        suspicion_count_ = rejected_count;
+        suspicion_window_seconds_ = window_seconds ? window_seconds : 1;
+        return *this;
+    }
+
+    // Finalizes configuration. Call once before processing requests.
     bool protect() {
-        if (rate_limiter_) {
-            return true;
-        }
+        if (rate_limiter_) return true;
 
         rate_limiter_ = std::make_unique<RateLimiter>(config_.rate_limit);
         request_guard_ = RequestGuard(config_.request_guard);
+        if (!log_path_.empty()) {
+            logger_ = std::make_unique<EventLogger>(
+                log_path_, log_max_file_bytes_, config_.rate_limit.max_clients,
+                suspicion_count_, suspicion_window_seconds_);
+        }
         return true;
     }
 
     [[nodiscard]] bool allow(std::string_view client_key) {
-        return rate_limiter_ && rate_limiter_->allow(client_key);
+        if (!rate_limiter_) return false;
+        const bool accepted = rate_limiter_->allow(client_key);
+        if (logger_) {
+            logger_->record(client_key, accepted
+                ? LogEvent::RequestAccepted : LogEvent::RateLimited);
+        }
+        return accepted;
     }
 
     [[nodiscard]] GuardResult inspect(
@@ -66,20 +106,22 @@ public:
         return request_guard_.inspect(request);
     }
 
-    // Recommended entry point: check request size limits, then rate limit.
-    [[nodiscard]] bool admit(
-        std::string_view client_key,
-        const RequestMetadata& request) {
-        if (!rate_limiter_) {
-            return false;
-        }
+    [[nodiscard]] bool admit(std::string_view client_key,
+                             const RequestMetadata& request) {
+        if (!rate_limiter_) return false;
 
         if (request_guard_.inspect(request) != GuardResult::Accepted) {
             rate_limiter_->record_invalid();
+            if (logger_) logger_->record(client_key, LogEvent::InvalidRequest);
             return false;
         }
 
-        return rate_limiter_->allow(client_key);
+        const bool accepted = rate_limiter_->allow(client_key);
+        if (logger_) {
+            logger_->record(client_key, accepted
+                ? LogEvent::RequestAccepted : LogEvent::RateLimited);
+        }
+        return accepted;
     }
 
     [[nodiscard]] StatisticsSnapshot statistics() const noexcept {
@@ -91,18 +133,26 @@ public:
         return rate_limiter_ ? rate_limiter_->tracked_clients() : 0;
     }
 
+    void flush_logs() {
+        if (logger_) logger_->flush();
+    }
+
 private:
     void ensure_configurable() const {
         if (rate_limiter_) {
             throw std::logic_error(
-                "MiniShield configuration is already finalized"
-            );
+                "MiniShield configuration is already finalized");
         }
     }
 
     ShieldConfig config_{};
     RequestGuard request_guard_{};
     std::unique_ptr<RateLimiter> rate_limiter_;
+    std::unique_ptr<EventLogger> logger_;
+    std::string log_path_;
+    std::size_t log_max_file_bytes_ = 8U * 1024U * 1024U;
+    std::uint64_t suspicion_count_ = 10;
+    std::uint64_t suspicion_window_seconds_ = 5;
 };
 
 } // namespace minishield
