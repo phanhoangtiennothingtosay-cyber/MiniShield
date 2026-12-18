@@ -85,6 +85,35 @@ int main() {
 
     CHECK(concurrent_limiter.statistics().accepted == 400);
 
-    std::cout << "MiniShield v0.1.0: all tests passed\n";
+    // Hybrid logging: event records, per-second IP summary and suspicion marker.
+    const std::string log_path = "minishield-test.log";
+    std::filesystem::remove(log_path);
+    Shield logged;
+    logged.rate_limit(1.0, 0.001)
+          .max_clients(16)
+          .log_to(log_path, 1024U * 1024U)
+          .suspicion_threshold(3, 5);
+    CHECK(logged.protect());
+
+    RequestMetadata log_request;
+    CHECK(logged.admit("198.51.100.7", log_request));
+    for (int i = 0; i < 4; ++i) {
+        CHECK(!logged.admit("198.51.100.7", log_request));
+    }
+    logged.flush_logs();
+
+    std::ifstream log_input(log_path);
+    CHECK(static_cast<bool>(log_input));
+    std::string log_text((std::istreambuf_iterator<char>(log_input)),
+                         std::istreambuf_iterator<char>());
+    CHECK(log_text.find("REQUEST_ACCEPTED") != std::string::npos);
+    CHECK(log_text.find("RATE_LIMITED") != std::string::npos);
+    CHECK(log_text.find("SUSPICIOUS_ACTIVITY") != std::string::npos);
+    CHECK(log_text.find("IP_SECOND") != std::string::npos);
+    CHECK(log_text.find("198.51.100.7") != std::string::npos);
+    log_input.close();
+    std::filesystem::remove(log_path);
+
+    std::cout << "MiniShield v0.2.0: all tests passed\n";
     return 0;
 }
