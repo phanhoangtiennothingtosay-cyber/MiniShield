@@ -6,12 +6,15 @@
 #include <thread>
 #include <vector>
 
-#define CHECK(condition) do { \\
-    if (!(condition)) { \\
-        std::cerr << "CHECK failed at line " << __LINE__ << ": " #condition "\\n"; \\
-        std::exit(EXIT_FAILURE); \\
-    } \\
-} while (false)
+inline void check(bool condition, const char* expression, int line) {
+    if (!condition) {
+        std::cerr << "CHECK failed at line " << line << ": "
+                  << expression << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+#define CHECK(condition) check((condition), #condition, __LINE__)
 
 int main() {
     using namespace minishield;
