@@ -9,7 +9,7 @@
 
 > MiniShield is an application-layer building block, not a complete DDoS mitigation system. It cannot stop traffic that saturates an upstream network link. Use appropriate infrastructure-level protections as well.
 
-## Features (v0.1.0)
+## Features (v0.2.0)
 
 - Per-client token-bucket rate limiting.
 - Request metadata limits for payload size, header count, and target length.
@@ -31,7 +31,11 @@ include/minishield/
 │   ├── rate_limiter.hpp
 │   └── request_guard.hpp
 ├── tracking/
-│   └── statistics.hpp
+│   ├── statistics.hpp
+│   └── ip_timeline.hpp
+├── logging/
+│   ├── log_writer.hpp
+│   └── event_logger.hpp
 ├── shield.hpp
 └── minishield.hpp
 tests/
