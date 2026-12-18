@@ -1,0 +1,77 @@
+#include <minishield/minishield.hpp>
+
+#include <cassert>
+#include <iostream>
+#include <thread>
+#include <vector>
+
+int main() {
+    using namespace minishield;
+
+    RateLimitConfig rate_config;
+    rate_config.capacity = 3.0;
+    rate_config.refill_per_second = 0.01;
+    rate_config.max_clients = 16;
+
+    RateLimiter limiter(rate_config);
+    assert(limiter.allow("client-A"));
+    assert(limiter.allow("client-A"));
+    assert(limiter.allow("client-A"));
+    assert(!limiter.allow("client-A"));
+    assert(limiter.allow("client-B"));
+
+    RequestGuard guard;
+    RequestMetadata request;
+    request.payload_size = 1024;
+    request.header_count = 10;
+    request.target_length = 100;
+    assert(guard.inspect(request) == GuardResult::Accepted);
+
+    request.payload_size = 2U * 1024U * 1024U;
+    assert(guard.inspect(request) == GuardResult::PayloadTooLarge);
+
+    Shield shield;
+    shield.rate_limit(30.0, 10.0)
+          .max_clients(128)
+          .max_payload(1024U * 1024U)
+          .max_headers(64)
+          .max_target(8192);
+    assert(shield.protect());
+
+    RequestMetadata valid_request;
+    valid_request.payload_size = 512;
+    valid_request.header_count = 8;
+    valid_request.target_length = 128;
+    assert(shield.admit("client-C", valid_request));
+
+    valid_request.payload_size = 2U * 1024U * 1024U;
+    assert(!shield.admit("client-C", valid_request));
+
+    const auto stats = limiter.statistics();
+    assert(stats.accepted == 4);
+    assert(stats.rejected == 1);
+
+    // Concurrent callers share one limiter safely.
+    RateLimitConfig concurrent_config;
+    concurrent_config.capacity = 1000.0;
+    concurrent_config.refill_per_second = 1.0;
+    RateLimiter concurrent_limiter(concurrent_config);
+
+    std::vector<std::thread> workers;
+    for (int i = 0; i < 4; ++i) {
+        workers.emplace_back([&concurrent_limiter, i] {
+            const std::string key = "worker-" + std::to_string(i);
+            for (int n = 0; n < 100; ++n) {
+                (void)concurrent_limiter.allow(key);
+            }
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    assert(concurrent_limiter.statistics().accepted == 400);
+
+    std::cout << "MiniShield v0.1.0: all tests passed\n";
+    return 0;
+}
