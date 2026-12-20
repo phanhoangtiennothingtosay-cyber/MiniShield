@@ -1,6 +1,6 @@
 # MiniShield API Reference
 
-**Version:** v0.2.0  
+**Version:** v0.2.1  
 **Language:** C++20  
 **Distribution:** Header-only, zero third-party dependencies
 
@@ -164,10 +164,27 @@ shield.log_to("logs/minishield.log", 8U * 1024U * 1024U);
 
 When the next line would exceed the limit, the active file is rotated to `<path>.1`; the previous `.1` is removed. This is a single-backup rotation policy, not multi-generation archival.
 
-**Performance note:** writes are synchronous and flushed per line on the request path. Disk I/O can therefore add latency. For high-throughput or latency-sensitive services, use an asynchronous logging layer in the surrounding application or disable MiniShield logging.
+**Performance and concurrency:** writes remain synchronous and flushed per line on the request path, so disk I/O can add latency. Each EventLogger serializes its timeline and file writes. All LogWriter instances in the same process that resolve to the same normalized absolute path share a path state and mutex around size checks, append, and rotation. If writers configure different positive maximum sizes, the smallest limit remains effective for that path-state lifetime. A zero-limit writer refuses its own writes but does not disable other writers. Separate processes and distinct symlink/hard-link aliases are not coordinated.
 
-**Error-reporting limitation:** v0.2.0 does not expose a public logging error/status counter. File-open, rotation, and write failures can result in missing log records without changing the admission result.
+**Error reporting:** failed opens, writes, and rotations are counted. A failed rotation prevents appending to an oversized active file. The admission result is not changed by logging failure; applications should inspect `logging_status()` when they need operational visibility.
 
+### `logging_status() const noexcept`
+
+Returns a thread-safe snapshot of the logger counters:
+
+| Field | Meaning |
+|---|---|
+| `lines_written` | Log lines successfully written and flushed |
+| `write_failures` | File open, size inspection, append, flush, invalid destination, or rotation failures |
+| `rotation_failures` | Failures while removing the previous backup or renaming the active file |
+
+When logging is disabled or the Shield has not been initialized, the returned snapshot contains zeroes. Counters are cumulative for the logger lifetime.
+
+```cpp
+const auto status = shield.logging_status();
+std::cout << "Log write failures: " << status.write_failures << '\n';
+std::cout << "Rotation failures: " << status.rotation_failures << '\n';
+```
 ### `suspicion_threshold(std::uint64_t rejected_count, std::uint64_t window_seconds)`
 
 Configures the repeated-rate-limit heuristic used by the hybrid logger.
@@ -256,7 +273,7 @@ if (shield.allow("client-001")) {
 
 It uses the same per-client token bucket and consumes one token per call. It does not inspect payload size, header count, or target length.
 
-An empty client key, a key longer than the internal maximum (128 bytes by default), or an invalid rate-limit input is rejected and counted as invalid by the rate limiter. The current Shield logging adapter records a false result from `allow()` as `RATE_LIMITED`; therefore, for invalid client keys, the event label can differ from the statistics classification.
+An empty client key, a key longer than the internal maximum (128 bytes by default), or an invalid rate-limit input is rejected, counted as invalid, and logged as `INVALID_REQUEST`. Ordinary bucket or client-capacity rejection is logged as `RATE_LIMITED`.
 
 ### `GuardResult inspect(const RequestMetadata& request) const noexcept`
 
@@ -336,7 +353,7 @@ Possible event names are `REQUEST_ACCEPTED`, `RATE_LIMITED`, `INVALID_REQUEST`, 
 2026-12-18T05:48:48Z    IP_SECOND    192.0.2.10    requests=6 accepted=2 rejected=4 invalid=0
 ```
 
-A summary is written when a later event advances the timeline to another second, or when `flush_logs()` / the destructor flushes the current partial second. If no later request arrives, the last partial-second summary remains pending until flush or destruction.
+A summary is written when a later event advances the timeline to another second, or when `flush_logs()` / the destructor flushes the current partial second. If no later request arrives, the last partial-second summary remains pending until flush or destruction. A flush clears the current partial bucket; later events in that same second can therefore create another partial summary with the same timestamp. Consumers wanting one full-second total should aggregate rows by client key and timestamp.
 
 Client keys are truncated to at most 128 bytes for log output, and tab/newline/carriage-return characters are replaced with underscores. Use a stable, server-validated client identity. Do not blindly trust arbitrary client-provided forwarding headers. Log files may contain IP addresses; protect their permissions and retention.
 
@@ -419,12 +436,13 @@ Callers constructing `TokenBucket` directly are responsible for supplying valid 
 ## 10. Thread-safety and lifecycle
 
 - `RateLimiter` serializes client-map and token-bucket operations with a mutex; statistics use atomics.
-- `EventLogger` serializes its timeline and writes with a mutex.
+- `EventLogger` serializes its timeline, timestamp assignment, event order, and flush operation with a mutex. Wall-clock seconds are clamped so a backwards system-clock adjustment cannot move the timeline backwards.
+- `LogWriter` instances targeting the same normalized absolute path share a path state and mutex within one process, covering file-size checks, append, and rotation. The strictest positive size limit among those writers remains effective for the path-state lifetime.
+- This path lock is process-local. Separate processes and different symlink/hard-link aliases can still race on the same underlying file.
 - Configure a `Shield` before starting worker threads. Do not mutate configuration after `protect()`.
-- Keep the `Shield` alive until all request-processing threads have stopped.
+- Keep the `Shield` alive until all request-processing threads have stopped and been joined. Destruction concurrent with calls on the same object is unsupported.
 - Logging is synchronous; thread safety does not imply non-blocking I/O.
 - A limiter instance is process-local. Multiple processes or machines do not share buckets or counters.
-
 ## 11. Integration checklist
 
 1. Create one long-lived `ms::Shield` for the intended protection scope.
@@ -453,6 +471,13 @@ target_link_libraries(your_app PRIVATE MiniShield::MiniShield)
 ```
 
 For a manual include-path integration, add the repository's `include/` directory and compile as C++20.
+ThreadSanitizer can be enabled for the test executable with:
+
+```bash
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMINISHIELD_ENABLE_TSAN=ON
+cmake --build build-tsan --parallel 1
+ctest --test-dir build-tsan --output-on-failure
+```
 
 ## 13. Scope and limitations
 
@@ -462,6 +487,6 @@ MiniShield helps an application reject excessive or malformed requests after the
 - Distributed/shared rate limiting across workers or hosts.
 - A guarantee against volumetric DDoS or upstream bandwidth exhaustion.
 - Automatic bans, IP reputation, or proof that a client is malicious.
-- Asynchronous logging or a public logging-failure reporting API in v0.2.0.
+- Asynchronous logging, non-blocking request-path I/O, or cross-process file locking.
 
 Deploy it alongside parser-level limits, connection caps, timeouts, reverse-proxy controls, and upstream network protection.

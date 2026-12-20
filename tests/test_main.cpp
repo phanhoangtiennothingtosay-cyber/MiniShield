@@ -1,5 +1,6 @@
 #include <minishield/minishield.hpp>
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,22 @@ inline void check(bool condition, const char* expression, int line) {
 }
 
 #define CHECK(condition) check((condition), #condition, __LINE__)
+
+static std::string read_file(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    CHECK(static_cast<bool>(input));
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+static std::uint64_t count_occurrences(const std::string& text, const std::string& needle) {
+    std::uint64_t count = 0;
+    std::size_t position = 0;
+    while ((position = text.find(needle, position)) != std::string::npos) {
+        ++count;
+        position += needle.size();
+    }
+    return count;
+}
 
 int main() {
     using namespace minishield;
@@ -114,6 +131,188 @@ int main() {
     log_input.close();
     std::filesystem::remove(log_path);
 
-    std::cout << "MiniShield v0.2.0: all tests passed\n";
+
+    // Invalid client keys must be logged as INVALID_REQUEST, not RATE_LIMITED.
+    const std::string invalid_log_path = "minishield-invalid-test.log";
+    std::filesystem::remove(invalid_log_path);
+    {
+        Shield invalid_logged;
+        invalid_logged.log_to(invalid_log_path);
+        CHECK(invalid_logged.protect());
+        CHECK(!invalid_logged.allow(""));
+        invalid_logged.flush_logs();
+        CHECK(invalid_logged.statistics().invalid == 1);
+        CHECK(invalid_logged.logging_status().write_failures == 0);
+    }
+    const std::string invalid_log = read_file(invalid_log_path);
+    CHECK(invalid_log.find("INVALID_REQUEST") != std::string::npos);
+    CHECK(invalid_log.find("RATE_LIMITED") == std::string::npos);
+    std::filesystem::remove(invalid_log_path);
+
+    // Concurrent request logging and flush_logs() must preserve events and timeline totals.
+    const std::string concurrent_log_path = "minishield-concurrent-test.log";
+    std::filesystem::remove(concurrent_log_path);
+    {
+        Shield concurrent_logged;
+        concurrent_logged.rate_limit(1000.0, 0.01).max_clients(32)
+                          .log_to(concurrent_log_path);
+        CHECK(concurrent_logged.protect());
+
+        std::atomic<bool> finished{false};
+        std::thread flusher([&] {
+            while (!finished.load(std::memory_order_relaxed)) {
+                concurrent_logged.flush_logs();
+                std::this_thread::yield();
+            }
+        });
+
+        std::vector<std::thread> request_workers;
+        for (int i = 0; i < 4; ++i) {
+            request_workers.emplace_back([&concurrent_logged, i] {
+                const std::string key = "concurrent-" + std::to_string(i);
+                RequestMetadata metadata;
+                for (int n = 0; n < 200; ++n) {
+                    CHECK(concurrent_logged.admit(key, metadata));
+                }
+            });
+        }
+        for (auto& worker : request_workers) worker.join();
+        finished.store(true, std::memory_order_relaxed);
+        flusher.join();
+        concurrent_logged.flush_logs();
+
+        CHECK(concurrent_logged.statistics().accepted == 800);
+        CHECK(concurrent_logged.logging_status().write_failures == 0);
+    }
+    const std::string concurrent_log = read_file(concurrent_log_path);
+    CHECK(count_occurrences(concurrent_log, "\tREQUEST_ACCEPTED") == 800);
+    std::uint64_t timeline_requests = 0;
+    std::size_t line_start = 0;
+    while (line_start < concurrent_log.size()) {
+        const auto line_end = concurrent_log.find('\n', line_start);
+        const auto line = concurrent_log.substr(
+            line_start, line_end == std::string::npos
+                ? std::string::npos : line_end - line_start);
+        const auto marker = line.find("\trequests=");
+        if (marker != std::string::npos) {
+            timeline_requests += std::stoull(line.substr(marker + 10));
+        }
+        if (line_end == std::string::npos) break;
+        line_start = line_end + 1;
+    }
+    CHECK(timeline_requests == 800);
+    std::filesystem::remove(concurrent_log_path);
+
+    // Different Shield instances targeting the same path share one path mutex.
+    const std::string shared_log_path = "minishield-shared-path-test.log";
+    std::filesystem::remove(shared_log_path);
+    {
+        Shield first;
+        Shield second;
+        first.rate_limit(500.0, 0.01).log_to(shared_log_path);
+        second.rate_limit(500.0, 0.01).log_to(shared_log_path);
+        CHECK(first.protect());
+        CHECK(second.protect());
+
+        std::thread a([&] {
+            for (int i = 0; i < 100; ++i) CHECK(first.allow("first-client"));
+        });
+        std::thread b([&] {
+            for (int i = 0; i < 100; ++i) CHECK(second.allow("second-client"));
+        });
+        a.join();
+        b.join();
+        first.flush_logs();
+        second.flush_logs();
+        CHECK(first.logging_status().write_failures == 0);
+        CHECK(second.logging_status().write_failures == 0);
+    }
+    const std::string shared_log = read_file(shared_log_path);
+    CHECK(count_occurrences(shared_log, "\tREQUEST_ACCEPTED") == 200);
+    std::filesystem::remove(shared_log_path);
+
+    // Independent LogWriter instances on one path serialize append and rotation.
+    const std::string rotating_path = "minishield-rotation-test.log";
+    std::filesystem::remove(rotating_path);
+    std::filesystem::remove(rotating_path + ".1");
+    {
+        LogWriter first(rotating_path, 128);
+        LogWriter second(rotating_path, 128);
+        std::thread a([&] {
+            for (int i = 0; i < 100; ++i) CHECK(first.write_line("writer-A-0123456789"));
+        });
+        std::thread b([&] {
+            for (int i = 0; i < 100; ++i) CHECK(second.write_line("writer-B-0123456789"));
+        });
+        a.join();
+        b.join();
+        CHECK(first.status().lines_written + second.status().lines_written == 200);
+        CHECK(first.status().write_failures == 0);
+        CHECK(second.status().write_failures == 0);
+        CHECK(first.status().rotation_failures == 0);
+        CHECK(second.status().rotation_failures == 0);
+    }
+    CHECK(std::filesystem::file_size(rotating_path) <= 128);
+    CHECK(std::filesystem::file_size(rotating_path + ".1") <= 128);
+    std::filesystem::remove(rotating_path);
+    std::filesystem::remove(rotating_path + ".1");
+
+    // Writers sharing a path must use the strictest configured size cap.
+    const std::string mixed_limit_path = "minishield-mixed-limit-test.log";
+    std::filesystem::remove(mixed_limit_path);
+    std::filesystem::remove(mixed_limit_path + ".1");
+    {
+        LogWriter strict_writer(mixed_limit_path, 128);
+        LogWriter permissive_writer(mixed_limit_path, 256);
+        std::thread a([&] {
+            for (int i = 0; i < 80; ++i) CHECK(strict_writer.write_line("strict-writer-0123456789"));
+        });
+        std::thread b([&] {
+            for (int i = 0; i < 80; ++i) CHECK(permissive_writer.write_line("permissive-writer-0123456789"));
+        });
+        a.join();
+        b.join();
+        CHECK(strict_writer.status().write_failures == 0);
+        CHECK(permissive_writer.status().write_failures == 0);
+    }
+    CHECK(std::filesystem::file_size(mixed_limit_path) <= 128);
+    CHECK(std::filesystem::file_size(mixed_limit_path + ".1") <= 128);
+    std::filesystem::remove(mixed_limit_path);
+    std::filesystem::remove(mixed_limit_path + ".1");
+
+    // Rotation errors must be visible and must not append past the size cap.
+    const std::string failed_rotation_path = "minishield-failed-rotation.log";
+    std::filesystem::remove_all(failed_rotation_path);
+    std::filesystem::remove_all(failed_rotation_path + ".1");
+    {
+        std::ofstream active(failed_rotation_path, std::ios::binary);
+        active << "123456789012345";
+    }
+    std::filesystem::create_directories(failed_rotation_path + ".1");
+    {
+        std::ofstream sentinel(failed_rotation_path + ".1/keep.txt");
+        sentinel << "keep";
+    }
+    {
+        LogWriter writer(failed_rotation_path, 16);
+        CHECK(!writer.write_line("x"));
+        CHECK(writer.status().write_failures == 1);
+        CHECK(writer.status().rotation_failures == 1);
+    }
+    CHECK(std::filesystem::file_size(failed_rotation_path) == 15);
+    std::filesystem::remove_all(failed_rotation_path);
+    std::filesystem::remove_all(failed_rotation_path + ".1");
+
+    // Missing parent directories are exposed as write failures.
+    const std::string missing_dir_log = "minishield-missing-parent/log.txt";
+    std::filesystem::remove_all("minishield-missing-parent");
+    {
+        LogWriter writer(missing_dir_log);
+        CHECK(!writer.write_line("cannot-open"));
+        CHECK(writer.status().write_failures == 1);
+        CHECK(writer.status().lines_written == 0);
+    }
+
+    std::cout << "MiniShield v0.2.1: all tests passed\n";
     return 0;
 }

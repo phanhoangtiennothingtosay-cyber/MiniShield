@@ -21,11 +21,23 @@ enum class GuardResult {
     TargetTooLarge
 };
 
+enum class RateLimitResult {
+    Accepted,
+    RateLimited,
+    Invalid
+};
+
 struct StatisticsSnapshot {
     std::uint64_t accepted = 0;
     std::uint64_t rejected = 0;
     std::uint64_t invalid = 0;
     std::uint64_t evicted = 0;
+};
+
+struct LoggingStatus {
+    std::uint64_t lines_written = 0;
+    std::uint64_t write_failures = 0;
+    std::uint64_t rotation_failures = 0;
 };
 
 } // namespace minishield
