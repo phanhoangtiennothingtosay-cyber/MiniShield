@@ -1,10 +1,10 @@
 # MiniShield API Reference
 
-**Version:** v0.3.0  
+**Version:** v0.3.1  
 **Language:** C++20  
 **Distribution:** Header-only, zero third-party dependencies
 
-This document describes the public API exposed by `<minishield/minishield.hpp>`, including configuration, request checks, rate limiting, statistics, and hybrid logging.
+This document describes the public API exposed by `<minishield/minishield.hpp>`, including configuration, request checks, rate limiting, statistics, and hybrid logging. The optional UI Bridge is documented in section 15 and in [the dedicated integration guide](UI_BRIDGE.md).
 
 > MiniShield provides application-level request admission controls. It is not a network server, protocol parser, WAF, or complete DDoS mitigation service. It cannot prevent an upstream link from being saturated.
 
@@ -569,3 +569,60 @@ AIP serializes its methods with an internal mutex. The host controller must outl
 
 AIP is optional and does not alter the existing `ms::Shield` admission-control API.
 
+
+
+## 15. UI Bridge — v0.3.1
+
+The optional UI Bridge is included through:
+
+```cpp
+#include <minishield/ui.hpp>
+```
+
+It is a native, framework-neutral API. The host application creates widgets and connects its own GUI events to MiniShield bindings; the library does not create windows, own an event loop, or expose HTTP/IPC endpoints.
+
+### Button actions and custom callbacks
+
+```cpp
+ms::UIBridge ui(shield);
+
+auto protect = ui.button("protect")
+    .on_click(ms::action::enable_protection);
+
+auto custom = ui.button("custom")
+    .on_click([] {
+        // Application-owned logic.
+    });
+
+auto combined = ui.button("combined")
+    .on_click([] { prepare_application(); })
+    .then(ms::action::enable_protection);
+```
+
+A GUI signal handler calls `binding.click()`. Built-in actions are `enable_protection`, `disable_protection`, and `flush_logs`. `on_click()` replaces handlers on the binding; `then()` appends another. Callback exceptions are reported as `UIError::CallbackFailed`.
+
+### Toggle/property binding
+
+```cpp
+auto protection = ui.toggle("protection")
+    .bind(ms::property::protection_enabled);
+
+const bool current = protection.value(); // read on GUI refresh
+const auto result = protection.set(gui_checked); // write from GUI event
+```
+
+The host toolkit controls the refresh cadence. Changes made elsewhere through `Shield::set_protection_enabled()` are visible on the next `value()` read. The v0.3.1 built-in toggle property is `protection_enabled`.
+
+### Management data
+
+- `ui.protection_enabled()`: current operational protection state.
+- `ui.statistics()`: value snapshot of request counters.
+- `ui.logging_status()`: value snapshot of logging diagnostics.
+- `ui.set_protection_enabled(bool)`: programmatically changes the runtime state.
+- `ui.flush_logs()`: flushes pending timeline records.
+
+Disabling protection intentionally bypasses both metadata checks and rate limiting. Bypassed requests are not counted or logged by the rate limiter. Put this operation behind trusted administrative UI controls.
+
+The bridge provides no authentication or authorization. The host application is responsible for restricting who can invoke management actions. Keep the `Shield` alive until all bindings and their callbacks have stopped.
+
+See [UI Bridge Integration Guide](UI_BRIDGE.md) for toolkit connection examples and lifecycle details.
