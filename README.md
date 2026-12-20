@@ -133,6 +133,8 @@ cmake --build build-tsan --parallel 1
 ctest --test-dir build-tsan --output-on-failure
 ~~~
 
+CMake first runs a small multi-threaded TSan runtime probe. If the sanitizer runtime crashes or cannot execute on the current host, CMake prints a warning and builds the tests without TSan instrumentation instead of letting the sanitizer runtime crash the suite. In that fallback case, passing CTest results validate normal behavior only; they do **not** constitute a ThreadSanitizer race check. The Ubuntu CI job still runs the fully instrumented suite. To retry the probe after changing the toolchain/runtime, remove `MINISHIELD_TSAN_RUNTIME_WORKS` from the CMake cache or use a fresh build directory.
+
 Tests cover concurrent request logging, concurrent flushing, multiple Shield instances sharing one path, rotation under concurrent writers, invalid-input event classification, visible I/O failures, AIP behavior, and UI bindings/callbacks.
 
 ## Integration notes

@@ -10,6 +10,10 @@
 - Runtime protection enable/disable state, exposed through the trusted in-process management API.
 - UI Bridge integration guide and dedicated tests.
 
+### Fixed
+- Probe ThreadSanitizer runtime execution before instrumenting test binaries; gracefully fall back to ordinary tests when the host runtime cannot run.
+- Explicitly consume the timeline writer return value while retaining write-failure diagnostics through LoggingStatus.
+
 ### Compatibility
 - Existing request admission, logging, and AIP APIs remain available.
 - UI Bridge is opt-in through <minishield/ui.hpp>; no GUI framework or third-party dependency is introduced.

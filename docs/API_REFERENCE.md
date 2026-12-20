@@ -479,6 +479,8 @@ cmake --build build-tsan --parallel 1
 ctest --test-dir build-tsan --output-on-failure
 ```
 
+CMake first probes whether the current host can execute a small multi-threaded TSan binary. If that runtime probe fails, it warns and leaves the test targets uninstrumented so ordinary behavioral tests can still run. A passing CTest run in this fallback mode is **not** a race-detection result; use the Linux CI job for full TSan validation. Use a fresh build directory or clear `MINISHIELD_TSAN_RUNTIME_WORKS` in the CMake cache to retry after changing the toolchain.
+
 ## 13. Scope and limitations
 
 MiniShield helps an application reject excessive or malformed requests after the surrounding server has identified a client and parsed enough metadata. It does not provide:
