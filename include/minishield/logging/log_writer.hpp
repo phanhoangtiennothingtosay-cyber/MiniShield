@@ -127,7 +127,7 @@ public:
             }
         }
 
-        if (current_size > max_bytes_ ||
+        if (current_size > effective_max_bytes ||
             static_cast<std::uintmax_t>(needed) >
                 static_cast<std::uintmax_t>(effective_max_bytes) - current_size) {
             if (!rotate_locked(active_exists)) {
