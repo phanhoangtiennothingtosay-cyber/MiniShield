@@ -51,7 +51,7 @@ public:
                 });
                 break;
             case UIAction::FlushLogs:
-                handlers_.emplace_back([shield = shield_]() noexcept {
+                handlers_.emplace_back([shield = shield_]() {
                     shield->flush_logs();
                     return UIResult{};
                 });

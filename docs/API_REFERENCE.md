@@ -1,6 +1,6 @@
 # MiniShield API Reference
 
-**Version:** v0.3.0  
+**Version:** v0.3.1  
 **Language:** C++20  
 **Distribution:** Header-only, zero third-party dependencies
 
@@ -569,3 +569,60 @@ AIP serializes its methods with an internal mutex. The host controller must outl
 
 AIP is optional and does not alter the existing `ms::Shield` admission-control API.
 
+
+
+## 15. UI Bridge — v0.3.1
+
+Include the optional, framework-neutral API with:
+
+```cpp
+#include <minishield/ui.hpp>
+```
+
+The host application creates widgets and connects native GUI events to the bindings. MiniShield does not create windows, own an event loop, or provide HTTP/IPC endpoints.
+
+### Buttons: built-in actions and custom callbacks
+
+```cpp
+ms::UIBridge ui(shield);
+
+auto protect = ui.button("protect")
+    .on_click(ms::action::enable_protection);
+
+auto custom = ui.button("custom")
+    .on_click([] {
+        // Application-owned logic.
+    });
+
+auto combined = ui.button("combined")
+    .on_click([] { prepare_application(); })
+    .then(ms::action::enable_protection);
+```
+
+The GUI event handler calls `binding.click()`. Built-in actions are `enable_protection`, `disable_protection`, and `flush_logs`. `on_click()` replaces existing handlers on that binding; `then()` appends another. Callback exceptions are returned as `UIError::CallbackFailed`.
+
+### Two-way toggle binding
+
+```cpp
+auto protection = ui.toggle("protection")
+    .bind(ms::property::protection_enabled);
+
+const bool current = protection.value(); // read on GUI refresh
+const auto result = protection.set(gui_checked); // write from GUI event
+```
+
+The host toolkit controls its refresh cadence. A state change made elsewhere through `Shield::set_protection_enabled()` appears on the next `value()` read. The built-in v0.3.1 property is `protection_enabled`.
+
+### Data for management panels
+
+- `ui.protection_enabled()`: current protection state.
+- `ui.statistics()`: request counter snapshot.
+- `ui.logging_status()`: logging diagnostics snapshot.
+- `ui.set_protection_enabled(bool)`: changes runtime protection state.
+- `ui.flush_logs()`: flushes pending timeline records.
+
+Disabling protection intentionally bypasses metadata validation and rate limiting; bypassed requests are not counted or logged. Restrict this operation to trusted administrative UI controls.
+
+The bridge provides no authentication or authorization. The host application must restrict who can invoke management actions and keep the `Shield` alive until all bindings and their callbacks have stopped.
+
+See [UI Bridge Integration Guide](UI_BRIDGE.md) for toolkit connection examples and lifecycle details.
