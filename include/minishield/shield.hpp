@@ -20,6 +20,7 @@ class Shield {
 public:
     Shield() = default;
 
+    // Stop and join all threads using this object before destruction.
     ~Shield() {
         if (logger_) logger_->flush();
     }
@@ -93,12 +94,9 @@ public:
 
     [[nodiscard]] bool allow(std::string_view client_key) {
         if (!rate_limiter_) return false;
-        const bool accepted = rate_limiter_->allow(client_key);
-        if (logger_) {
-            logger_->record(client_key, accepted
-                ? LogEvent::RequestAccepted : LogEvent::RateLimited);
-        }
-        return accepted;
+        const auto result = rate_limiter_->check(client_key);
+        if (logger_) logger_->record(client_key, to_log_event(result));
+        return result == RateLimitResult::Accepted;
     }
 
     [[nodiscard]] GuardResult inspect(
@@ -116,12 +114,9 @@ public:
             return false;
         }
 
-        const bool accepted = rate_limiter_->allow(client_key);
-        if (logger_) {
-            logger_->record(client_key, accepted
-                ? LogEvent::RequestAccepted : LogEvent::RateLimited);
-        }
-        return accepted;
+        const auto result = rate_limiter_->check(client_key);
+        if (logger_) logger_->record(client_key, to_log_event(result));
+        return result == RateLimitResult::Accepted;
     }
 
     [[nodiscard]] StatisticsSnapshot statistics() const noexcept {
@@ -137,7 +132,20 @@ public:
         if (logger_) logger_->flush();
     }
 
+    [[nodiscard]] LoggingStatus logging_status() const noexcept {
+        return logger_ ? logger_->status() : LoggingStatus{};
+    }
+
 private:
+    static LogEvent to_log_event(RateLimitResult result) noexcept {
+        switch (result) {
+            case RateLimitResult::Accepted: return LogEvent::RequestAccepted;
+            case RateLimitResult::RateLimited: return LogEvent::RateLimited;
+            case RateLimitResult::Invalid: return LogEvent::InvalidRequest;
+        }
+        return LogEvent::InvalidRequest;
+    }
+
     void ensure_configurable() const {
         if (rate_limiter_) {
             throw std::logic_error(
