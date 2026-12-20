@@ -3,9 +3,12 @@
 #include "minishield/logging/log_writer.hpp"
 #include "minishield/tracking/ip_timeline.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <ctime>
 #include <iomanip>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -31,28 +34,38 @@ public:
           timeline_(max_clients, suspicion_count, suspicion_window_seconds) {}
 
     void record(std::string_view client_key, LogEvent event) {
-        const auto now = std::chrono::system_clock::now();
-        const auto seconds = std::chrono::time_point_cast<std::chrono::seconds>(now);
-        const auto epoch = seconds.time_since_epoch().count();
-        const std::string stamp = timestamp(seconds);
+        // Timestamp acquisition shares the timeline lock, so a delayed thread
+        // cannot insert an older pre-lock timestamp after a newer event.
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto wall_seconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto epoch = std::max<std::int64_t>(wall_seconds, last_epoch_second_);
+        last_epoch_second_ = epoch;
+        const auto event_time = std::chrono::system_clock::time_point{
+            std::chrono::seconds{epoch}};
+        const std::string stamp = timestamp(event_time);
         const std::string key = sanitize(client_key);
 
-        std::lock_guard<std::mutex> lock(mutex_);
         write_timeline(timeline_.take_completed(epoch));
         const bool accepted = event == LogEvent::RequestAccepted;
         const bool invalid = event == LogEvent::InvalidRequest;
-        const bool newly_suspicious = timeline_.record(
-            key, static_cast<std::int64_t>(epoch), accepted, invalid);
+        const bool newly_suspicious = timeline_.record(key, epoch, accepted, invalid);
 
-        writer_.write_line(stamp + "\tEVENT\t" + key + "\t" + event_name(event));
+        (void)writer_.write_line(
+            stamp + "\tEVENT\t" + key + "\t" + event_name(event));
         if (newly_suspicious) {
-            writer_.write_line(stamp + "\tEVENT\t" + key + "\tSUSPICIOUS_ACTIVITY");
+            (void)writer_.write_line(
+                stamp + "\tEVENT\t" + key + "\tSUSPICIOUS_ACTIVITY");
         }
     }
 
     void flush() {
         std::lock_guard<std::mutex> lock(mutex_);
         write_timeline(timeline_.flush());
+    }
+
+    [[nodiscard]] LoggingStatus status() const noexcept {
+        return writer_.status();
     }
 
 private:
@@ -73,9 +86,10 @@ private:
     static std::string sanitize(std::string_view value) {
         std::string result;
         result.reserve(value.size() < 128 ? value.size() : 128);
-        for (unsigned char ch : value.substr(0, 128)) {
+        for (char raw : value.substr(0, 128)) {
+            const auto ch = static_cast<unsigned char>(raw);
             if (ch == '\t' || ch == '\n' || ch == '\r') result.push_back('_');
-            else result.push_back(static_cast<char>(ch));
+            else result.push_back(raw);
         }
         return result;
     }
@@ -102,7 +116,8 @@ private:
 
     LogWriter writer_;
     IpTimeline timeline_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
+    std::int64_t last_epoch_second_ = std::numeric_limits<std::int64_t>::min();
 };
 
 } // namespace minishield
