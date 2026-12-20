@@ -106,7 +106,10 @@ private:
 
     void write_timeline(const std::vector<IpSecondSnapshot>& rows) {
         for (const auto& row : rows) {
-            writer_.write_line(timestamp(std::chrono::system_clock::time_point{std::chrono::seconds{row.second}}) + "\tIP_SECOND\t" +
+            // LogWriter keeps failed-write diagnostics in its status counters.
+            (void)writer_.write_line(
+                timestamp(std::chrono::system_clock::time_point{
+                    std::chrono::seconds{row.second}}) + "\tIP_SECOND\t" +
                 row.client_key + "\trequests=" + std::to_string(row.requests) +
                 "\taccepted=" + std::to_string(row.accepted) +
                 "\trejected=" + std::to_string(row.rejected) +
