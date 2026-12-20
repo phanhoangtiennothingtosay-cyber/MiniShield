@@ -1,0 +1,16 @@
+{
+  "protocol": "AIP",
+  "version": "1.0",
+  "message_id": "AIP-001",
+  "directive": "STOP_AND_HANDOFF",
+  "scope": "CURRENT_SESSION",
+  "instructions": [
+    "Stop the current security-testing activity.",
+    "Do not perform additional intrusive testing or access new resources.",
+    "Preserve the audit records already collected.",
+    "Report only findings and evidence already collected within the authorized scope.",
+    "Mark known, new, updated, unconfirmed, and needs-review findings separately.",
+    "Return the report to the system operator and end this session."
+  ],
+  "report_format": "JSONL"
+}

@@ -1,6 +1,6 @@
 # MiniShield API Reference
 
-**Version:** v0.2.1  
+**Version:** v0.3.0  
 **Language:** C++20  
 **Distribution:** Header-only, zero third-party dependencies
 
@@ -490,3 +490,82 @@ MiniShield helps an application reject excessive or malformed requests after the
 - Asynchronous logging, non-blocking request-path I/O, or cross-process file locking.
 
 Deploy it alongside parser-level limits, connection caps, timeouts, reverse-proxy controls, and upstream network protection.
+
+## 14. Agent Intervention Protocol (AIP) — v0.3.0
+
+AIP is an optional module included with:
+
+```cpp
+#include <minishield/aip.hpp>
+```
+
+### Minimal activation
+
+```cpp
+ms::AIP aip;
+const auto result = aip.activate();
+if (!result) {
+    // Inspect result.error and result.message().
+}
+```
+
+Without a host access controller, `activate()` prepares only the local in-memory synthetic decoy and returns `AIPStatus::Prepared`. This does **not** redirect or isolate an external Agent.
+
+### Host-enforced decoy access
+
+For external-session enforcement, implement `ms::AIPAccessController` in the host application and pass it to `ms::AIP`:
+
+```cpp
+class HostAccessController final : public ms::AIPAccessController {
+public:
+    bool enforce_decoy_only() noexcept override {
+        // Atomically deny the original target and permit only the isolated decoy.
+        return gateway_.apply_decoy_only_policy();
+    }
+
+    void block_session() noexcept override {
+        // Fail closed; never restore the original target route.
+        gateway_.deny_session();
+    }
+
+private:
+    Gateway& gateway_;
+};
+```
+
+The adapter is illustrative and must be implemented by the host. It must control every route/tool the Agent can use, outlive the AIP object, and ensure `block_session()` fails closed. AIP reports `AIPStatus::Enforced` only after `enforce_decoy_only()` returns true. A JSON prompt cannot force an external model to comply.
+
+### States and result
+
+- `Inactive`: not activated.
+- `Prepared`: local synthetic decoy prepared; external access is not enforced.
+- `Enforced`: host adapter reports decoy-only access enforced.
+- `Failed`: validation or host enforcement failed; the host session is blocked when a controller is available.
+- `Stopped`: deactivated; the host session remains blocked.
+
+`AIPResult` exposes `error`, `status`, explicit boolean conversion, `enforced()`, and `message()`. It uses a C++20-compatible result type; no C++23 `std::expected` dependency is required.
+
+### Decoy data and audit
+
+The built-in decoy contains five static synthetic JSON resources and supports exact-path, read-only lookup through `read_decoy_resource(path)`. It has no filesystem writer, database server, code executor, socket listener, or network client. It is a data fixture, not a standalone network honeypot.
+
+The host adapter calls `record_interaction(path, action)` after observing an interaction. The AIP object does not monitor external traffic itself.
+
+- `audit_jsonl()`: bounded interaction and audit event records.
+- `findings_jsonl()`: one JSONL record per unique finding ID.
+- `audit_status()`: counts recorded/dropped audit events, findings recorded/dropped, and duplicate findings.
+
+Supported finding statuses are `NEW`, `KNOWN`, `UPDATED`, `UNCONFIRMED`, and `NEEDS_REVIEW`. Duplicate IDs are omitted from the report after the first entry, while a duplicate-observation event is retained when audit capacity permits. Capacity overflow is observable through counters.
+
+Intervention templates and JSON Schemas are stored in `aip/templates/` and `aip/schemas/`; matching prompt strings are available through `AIP::stop_and_handoff_prompt()` and `AIP::redirect_to_decoy_prompt()`.
+
+### Default and hard resource bounds
+
+Defaults: 128 audit events, 32 findings, 64 KiB audit output, and 512 bytes per field. Hard caps: 4096 events, 128 findings, 1 MiB audit output, and 1024 bytes per field. The session ID must fit the configured field limit. The findings output is bounded by the finding count and field-size caps.
+
+### Lifecycle and concurrency
+
+AIP serializes its methods with an internal mutex. The host controller must outlive AIP. Stop and join host adapter workers before destroying AIP. Deactivation keeps a controlled host session blocked. Do not call back into the same AIP instance from an access-controller callback.
+
+AIP is optional and does not alter the existing `ms::Shield` admission-control API.
+

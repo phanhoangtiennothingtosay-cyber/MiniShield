@@ -1,14 +1,15 @@
-# MiniShield v0.2.1
+# MiniShield v0.3.0
 
-**MiniShield** is a small, header-only C++20 library for basic application-level request admission control.
+**MiniShield** is a small, header-only C++20 library for application-level request admission control and host-integrated agent intervention support.
 
 - C++20 and zero third-party dependencies.
 - Per-client token-bucket rate limiting and request metadata limits.
 - Bounded client tracking and atomic statistics.
 - Optional hybrid event and per-client/per-second logging.
 - Thread-safe logging status counters and same-process path-level writer coordination.
+- Optional AIP templates, in-memory synthetic decoy resources, bounded JSONL audit, and findings handoff.
 
-> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. It does not provide sockets, protocol parsing, connection management, distributed rate limiting, or upstream network mitigation.
+> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. AIP prompt templates are cooperative instructions and cannot control an external AI by themselves. The default AIP activation prepares a local decoy only; external access enforcement requires a host-provided access controller covering every route available to the Agent. MiniShield does not provide sockets, protocol parsing, connection management, distributed rate limiting, or upstream network mitigation.
 
 ## Documentation
 
@@ -34,6 +35,27 @@ int main() {
     }
 }
 ```
+
+## AIP — local decoy preparation
+
+```cpp
+#include <minishield/aip.hpp>
+
+int main() {
+    ms::AIP aip;
+    const auto result = aip.activate();
+    if (!result) return 1;
+
+    // Prepared means local synthetic data is ready.
+    // It does not mean an external Agent has been redirected.
+    const auto resource = aip.read_decoy_resource("/environment/system.json");
+    aip.deactivate();
+}
+```
+
+For external enforcement, the host application must implement `ms::AIPAccessController`, block the original target and allow only the isolated decoy across every Agent access path. The controller must outlive `AIP` and fail closed. AIP includes only static synthetic resources and bounded JSONL handoff; it does not include a network listener, proxy, database server, or code executor.
+
+See [AIP integration guide](docs/AIP.md) and the [Complete API Reference](docs/API_REFERENCE.md).
 
 ## Hybrid logging
 
@@ -86,4 +108,4 @@ Tests cover concurrent request logging, concurrent flushing, multiple `Shield` i
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE).
