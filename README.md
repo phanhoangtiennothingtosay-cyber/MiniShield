@@ -2,32 +2,28 @@
 
 **MiniShield** is a small, header-only C++20 library for application-level request admission control and host-integrated agent intervention support.
 
-- C++20; zero third-party dependencies.
+- C++20 and zero third-party dependencies.
 - Per-client token-bucket rate limiting and request metadata limits.
 - Bounded client tracking and atomic statistics.
 - Optional hybrid event and per-client/per-second logging.
-- Thread-safe logging diagnostics and same-process path-level writer coordination.
+- Thread-safe logging status counters and same-process path-level writer coordination.
 - Optional AIP templates, in-memory synthetic decoy resources, bounded JSONL audit, and findings handoff.
 
-> **Scope boundary:** AIP prompts are cooperative messages; they cannot control an external AI by themselves. The default `ms::AIP::activate()` prepares a local decoy and returns `Prepared`. It does not redirect or isolate an external Agent. `Enforced` is reported only after a host-provided `AIPAccessController` confirms that the host has applied a decoy-only access policy. MiniShield does not provide a network gateway, proxy, socket handling, protocol parsing, distributed rate limiting, or upstream DDoS mitigation.
+> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. AIP prompt templates are cooperative instructions and cannot control an external AI by themselves. The default AIP activation prepares a local decoy only; external access enforcement requires a host-provided access controller covering every route available to the Agent. MiniShield does not provide sockets, protocol parsing, connection management, distributed rate limiting, or upstream network mitigation.
 
 ## Documentation
 
-- [Complete API Reference](docs/API_REFERENCE.md)
-- [AIP integration guide](docs/AIP.md)
+**[Complete API Reference](docs/API_REFERENCE.md)**
 
-## Quick start — request protection
+## Quick start
 
 ```cpp
 #include <minishield/minishield.hpp>
 
 int main() {
     ms::Shield shield;
-    shield.rate_limit(30.0, 10.0)
-          .max_clients(2048)
-          .max_payload(1024U * 1024U)
-          .max_headers(64)
-          .max_target(8192);
+    shield.rate_limit(30.0, 10.0).max_clients(2048)
+          .max_payload(1024U * 1024U).max_headers(64).max_target(8192);
     shield.protect();
 
     ms::RequestMetadata request{
@@ -40,7 +36,7 @@ int main() {
 }
 ```
 
-## Quick start — prepare the local AIP decoy
+## AIP — local decoy preparation
 
 ```cpp
 #include <minishield/aip.hpp>
@@ -50,20 +46,20 @@ int main() {
     const auto result = aip.activate();
     if (!result) return 1;
 
-    // result.status == ms::AIPStatus::Prepared.
-    // This is local preparation, not external-Agent isolation.
+    // Prepared means local synthetic data is ready.
+    // It does not mean an external Agent has been redirected.
     const auto resource = aip.read_decoy_resource("/environment/system.json");
     aip.deactivate();
 }
 ```
 
-For enforced redirection, the host application must implement `ms::AIPAccessController` and pass it to `ms::AIP`. The adapter must atomically block the original target and permit only the isolated decoy across every access path available to the Agent. Its `block_session()` operation must fail closed. The controller must outlive the AIP object.
+For external enforcement, the host application must implement `ms::AIPAccessController`, block the original target and allow only the isolated decoy across every Agent access path. The controller must outlive `AIP` and fail closed. AIP includes only static synthetic resources and bounded JSONL handoff; it does not include a network listener, proxy, database server, or code executor.
 
-AIP resources are fixed synthetic examples using reserved `.invalid` domains. They are read-only and in-memory: no filesystem writer, database server, code executor, socket listener, or outbound network client is included. The host adapter records observed interactions and securely delivers JSONL reports.
+See [AIP integration guide](docs/AIP.md) and the [Complete API Reference](docs/API_REFERENCE.md).
 
 ## Hybrid logging
 
-Logging remains opt-in and must be configured before `protect()`:
+Logging is opt-in and must be configured before `protect()`:
 
 ```cpp
 ms::Shield shield;
@@ -75,7 +71,13 @@ shield.flush_logs();
 const auto log_status = shield.logging_status();
 ```
 
-`logging_status()` returns `lines_written`, `write_failures`, and `rotation_failures`. Writes remain synchronous and flushed per line. Stop and join request threads before destroying a `Shield`.
+`logging_status()` returns `lines_written`, `write_failures`, and `rotation_failures`. Failed file opens, writes, and rotations are observable; a failed rotation does not append to an oversized active file.
+
+All `LogWriter` instances in one process that resolve to the same normalized absolute path share a path state and mutex. This protects size checks, writes, and rotation between separate `Shield` instances. When writers configure different positive size limits, the strictest (smallest) limit remains in force for that path-state lifetime. A writer configured with a zero limit refuses its own writes without disabling other writers. This does not coordinate separate processes or distinct symlink/hard-link aliases.
+
+Writes remain synchronous and flushed per line. This is a reliability patch, not an asynchronous logger: disk I/O and the per-logger mutex can still add request-path latency. Stop and join all request threads before destroying the `Shield`. `flush_logs()` is serialized with event recording.
+
+A flush emits the current partial-second timeline snapshot. More requests in the same second after that flush may produce another partial snapshot with the same second timestamp; consumers should aggregate those rows for a full-second total.
 
 ## Build and test
 
@@ -85,7 +87,7 @@ cmake --build build --parallel 1
 ctest --test-dir build --output-on-failure
 ```
 
-ThreadSanitizer:
+ThreadSanitizer build (GCC or Clang):
 
 ```bash
 cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMINISHIELD_ENABLE_TSAN=ON
@@ -93,13 +95,15 @@ cmake --build build-tsan --parallel 1
 ctest --test-dir build-tsan --output-on-failure
 ```
 
+Tests cover concurrent request logging, concurrent flushing, multiple `Shield` instances sharing one path, rotation under concurrent writers, invalid-input event classification, and visible I/O failures.
+
 ## Integration notes
 
-- Configure `Shield` and call `protect()` before starting worker threads.
-- Keep a `Shield` alive until every worker using it has stopped and been joined.
-- Supply stable, server-validated client identities; do not blindly trust forwarded-IP headers.
-- Apply parser/streaming limits before buffering untrusted request bodies.
-- Treat AIP prompt messages as cooperative instructions, never as access-control enforcement.
+- Configure the `Shield` and call `protect()` before starting worker threads.
+- Keep the `Shield` alive until every worker using it has stopped and been joined.
+- Supply a stable, server-validated client key; do not blindly trust forwarded-IP headers.
+- Populate metadata from parsed values and enforce parser/streaming limits before buffering untrusted bodies.
+- Protect log files because they may contain client identifiers.
 - Use upstream network controls for volumetric traffic and shared/distributed rate limiting.
 
 ## License
