@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(MiniShield
-    VERSION 0.2.0
+    VERSION 0.2.1
     DESCRIPTION "A minimal, zero-dependency C++20 request protection library"
     LANGUAGES CXX
 )
@@ -18,6 +18,7 @@ target_include_directories(MiniShield
 target_compile_features(MiniShield INTERFACE cxx_std_20)
 
 option(MINISHIELD_BUILD_TESTS "Build MiniShield tests" ON)
+option(MINISHIELD_ENABLE_TSAN "Build tests with ThreadSanitizer" OFF)
 
 if(MINISHIELD_BUILD_TESTS)
     enable_testing()
@@ -28,6 +29,17 @@ if(MINISHIELD_BUILD_TESTS)
     target_link_libraries(minishield_tests
         PRIVATE MiniShield Threads::Threads
     )
+
+    if(MINISHIELD_ENABLE_TSAN)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(minishield_tests PRIVATE
+                -fsanitize=thread -fno-omit-frame-pointer -g
+            )
+            target_link_options(minishield_tests PRIVATE -fsanitize=thread)
+        else()
+            message(FATAL_ERROR "ThreadSanitizer requires GCC or Clang")
+        endif()
+    endif()
 
     add_test(NAME MiniShieldTests COMMAND minishield_tests)
 endif()
