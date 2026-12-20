@@ -49,10 +49,20 @@ int main() {
     CHECK(static_cast<bool>(protect.click()));
     CHECK(shield.protection_enabled());
 
-    // Disabling protection explicitly bypasses admission checks.
+    // Disabling protection explicitly bypasses admission checks and counters.
     ms::RequestMetadata oversized;
     oversized.payload_size = 10U * 1024U * 1024U;
+    const auto before_bypass = shield.statistics();
+    CHECK(static_cast<bool>(stop.click()));
+    CHECK(!shield.protection_enabled());
     CHECK(shield.admit("client-disabled", oversized));
+    CHECK(shield.allow(""));
+    const auto after_bypass = shield.statistics();
+    CHECK(after_bypass.accepted == before_bypass.accepted);
+    CHECK(after_bypass.rejected == before_bypass.rejected);
+    CHECK(after_bypass.invalid == before_bypass.invalid);
+    CHECK(static_cast<bool>(protect.click()));
+    CHECK(shield.protection_enabled());
 
     int changed_to = -1;
     auto protection_toggle = ui.toggle("protection-toggle")
