@@ -1,22 +1,18 @@
-# MiniShield
+# MiniShield v0.2.1
 
 **MiniShield** is a small, header-only C++20 library for basic application-level request admission control.
 
 - C++20 and zero third-party dependencies.
-- Header-only; no separate library build is required.
-- Modular implementation with one convenient umbrella header.
-- Per-client token-bucket rate limiting.
-- Request metadata limits for payload size, header count, and request-target length.
+- Per-client token-bucket rate limiting and request metadata limits.
 - Bounded client tracking and atomic statistics.
-- Optional hybrid event and per-IP/per-second logging.
+- Optional hybrid event and per-client/per-second logging.
+- Thread-safe logging status counters and same-process path-level writer coordination.
 
-> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. It does not provide sockets, protocol parsing, connection management, or distributed rate limiting, and it cannot stop traffic that saturates an upstream network link. Deploy it alongside parser-level limits, timeouts, connection controls, reverse-proxy filtering, and upstream network protection.
+> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. It does not provide sockets, protocol parsing, connection management, distributed rate limiting, or upstream network mitigation.
 
 ## Documentation
 
-**[Complete API Reference — v0.2.0](docs/API_REFERENCE.md)**
-
-The API reference documents every public `Shield` method, configuration defaults, request metadata, statistics, log format, lower-level components, examples, thread-safety, and known limitations.
+**[Complete API Reference](docs/API_REFERENCE.md)**
 
 ## Quick start
 
@@ -25,79 +21,43 @@ The API reference documents every public `Shield` method, configuration defaults
 
 int main() {
     ms::Shield shield;
-
-    shield.rate_limit(30.0, 10.0) // burst capacity, refill tokens/second
-          .max_clients(2048)
-          .max_payload(1024U * 1024U)
-          .max_headers(64)
-          .max_target(8192);
-
+    shield.rate_limit(30.0, 10.0).max_clients(2048)
+          .max_payload(1024U * 1024U).max_headers(64).max_target(8192);
     shield.protect();
 
     ms::RequestMetadata request{
-        .payload_size = 512,
-        .header_count = 8,
-        .target_length = 120
+        .payload_size = 512, .header_count = 8, .target_length = 120
     };
 
     if (shield.admit("client-001", request)) {
         // Continue application processing.
-    } else {
-        // Reject before expensive application work.
     }
 }
 ```
 
-## Hybrid logging (v0.2.0)
+## Hybrid logging
 
 Logging is opt-in and must be configured before `protect()`:
 
 ```cpp
 ms::Shield shield;
-
 shield.rate_limit(20.0, 5.0)
       .log_to("logs/minishield.log", 8U * 1024U * 1024U)
       .suspicion_threshold(10, 5);
-
 shield.protect();
-
-// Call admit() for each parsed request.
-
-shield.flush_logs(); // during orderly shutdown
+shield.flush_logs();
+const auto log_status = shield.logging_status();
 ```
 
-The logger records one event per request and aggregates per-client/per-second counts. A `SUSPICIOUS_ACTIVITY` marker is emitted the first time a tracked client reaches the configured number of rate-limited rejections in the rolling time window. This is a heuristic signal, not proof of an attack and not an automatic block.
+`logging_status()` returns `lines_written`, `write_failures`, and `rotation_failures`. Failed file opens, writes, and rotations are observable; a failed rotation does not append to an oversized active file.
 
-The log writer rotates the active file to `.1` when the size limit would be exceeded. Its parent directory must already exist. Writes are synchronous and flushed per line, so disk I/O can add request-path latency. In v0.2.0, logging failures are not exposed through a public status counter.
+All `LogWriter` instances in one process that resolve to the same normalized absolute path share a path mutex. This protects size checks, writes, and rotation between separate `Shield` instances. It does not coordinate separate processes or distinct symlink/hard-link aliases.
 
-## Repository layout
+Writes remain synchronous and flushed per line. This is a reliability patch, not an asynchronous logger: disk I/O and the per-logger mutex can still add request-path latency. Stop and join all request threads before destroying the `Shield`. `flush_logs()` is serialized with event recording.
 
-```text
-include/minishield/
-├── core/
-│   ├── config.hpp
-│   └── types.hpp
-├── protection/
-│   ├── token_bucket.hpp
-│   ├── rate_limiter.hpp
-│   └── request_guard.hpp
-├── tracking/
-│   ├── statistics.hpp
-│   └── ip_timeline.hpp
-├── logging/
-│   ├── log_writer.hpp
-│   └── event_logger.hpp
-├── shield.hpp
-└── minishield.hpp
-docs/
-└── API_REFERENCE.md
-tests/
-└── test_main.cpp
-```
+A flush emits the current partial-second timeline snapshot. More requests in the same second after that flush may produce another partial snapshot with the same second timestamp; consumers should aggregate those rows for a full-second total.
 
 ## Build and test
-
-Requirements: C++20 compiler and CMake 3.20 or newer. Ninja is optional.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -105,16 +65,24 @@ cmake --build build --parallel 1
 ctest --test-dir build --output-on-failure
 ```
 
-The CMake target is `MiniShield::MiniShield`. The library itself is header-only; CMake's Threads dependency is used by the test executable.
+ThreadSanitizer build (GCC or Clang):
+
+```bash
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMINISHIELD_ENABLE_TSAN=ON
+cmake --build build-tsan --parallel 1
+ctest --test-dir build-tsan --output-on-failure
+```
+
+Tests cover concurrent request logging, concurrent flushing, multiple `Shield` instances sharing one path, rotation under concurrent writers, invalid-input event classification, and visible I/O failures.
 
 ## Integration notes
 
-- Supply a stable, server-validated client key. Do not blindly trust client-provided forwarded-IP headers.
-- Populate `RequestMetadata` from values your server has actually parsed.
-- Enforce parser and streaming limits before buffering an entire oversized request.
-- Configure the `Shield` before starting request-processing threads and keep it alive until those threads stop.
-- The limiter is local to one `Shield` instance in one process; it is not shared across workers or machines.
-- Protect log files because they may contain client IP addresses.
+- Configure the `Shield` and call `protect()` before starting worker threads.
+- Keep the `Shield` alive until every worker using it has stopped and been joined.
+- Supply a stable, server-validated client key; do not blindly trust forwarded-IP headers.
+- Populate metadata from parsed values and enforce parser/streaming limits before buffering untrusted bodies.
+- Protect log files because they may contain client identifiers.
+- Use upstream network controls for volumetric traffic and shared/distributed rate limiting.
 
 ## License
 
