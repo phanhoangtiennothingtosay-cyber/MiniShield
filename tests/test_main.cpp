@@ -257,6 +257,29 @@ int main() {
     std::filesystem::remove(rotating_path);
     std::filesystem::remove(rotating_path + ".1");
 
+    // Writers sharing a path must use the strictest configured size cap.
+    const std::string mixed_limit_path = "minishield-mixed-limit-test.log";
+    std::filesystem::remove(mixed_limit_path);
+    std::filesystem::remove(mixed_limit_path + ".1");
+    {
+        LogWriter strict_writer(mixed_limit_path, 128);
+        LogWriter permissive_writer(mixed_limit_path, 256);
+        std::thread a([&] {
+            for (int i = 0; i < 80; ++i) CHECK(strict_writer.write_line("strict-writer-0123456789"));
+        });
+        std::thread b([&] {
+            for (int i = 0; i < 80; ++i) CHECK(permissive_writer.write_line("permissive-writer-0123456789"));
+        });
+        a.join();
+        b.join();
+        CHECK(strict_writer.status().write_failures == 0);
+        CHECK(permissive_writer.status().write_failures == 0);
+    }
+    CHECK(std::filesystem::file_size(mixed_limit_path) <= 128);
+    CHECK(std::filesystem::file_size(mixed_limit_path + ".1") <= 128);
+    std::filesystem::remove(mixed_limit_path);
+    std::filesystem::remove(mixed_limit_path + ".1");
+
     // Rotation errors must be visible and must not append past the size cap.
     const std::string failed_rotation_path = "minishield-failed-rotation.log";
     std::filesystem::remove_all(failed_rotation_path);
