@@ -1,4 +1,4 @@
-# MiniShield v0.3.0
+# MiniShield v0.3.1
 
 **MiniShield** is a small, header-only C++20 library for application-level request admission control and host-integrated agent intervention support.
 
@@ -8,16 +8,19 @@
 - Optional hybrid event and per-client/per-second logging.
 - Thread-safe logging status counters and same-process path-level writer coordination.
 - Optional AIP templates, in-memory synthetic decoy resources, bounded JSONL audit, and findings handoff.
+- Framework-neutral UI Bridge for connecting user-built GUI widgets to MiniShield actions, callbacks, and state.
 
-> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. AIP prompt templates are cooperative instructions and cannot control an external AI by themselves. The default AIP activation prepares a local decoy only; external access enforcement requires a host-provided access controller covering every route available to the Agent. MiniShield does not provide sockets, protocol parsing, connection management, distributed rate limiting, or upstream network mitigation.
+> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. AIP prompt templates are cooperative instructions and cannot control an external AI by themselves. The default AIP activation prepares a local decoy only; external access enforcement requires a host-provided access controller covering every route available to the Agent. MiniShield does not provide sockets, protocol parsing, connection management, distributed rate limiting, upstream network mitigation, or a GUI framework.
 
 ## Documentation
 
-**[Complete API Reference](docs/API_REFERENCE.md)**
+- [Complete API Reference](docs/API_REFERENCE.md)
+- [UI Bridge Integration Guide](docs/UI_BRIDGE.md)
+- [AIP Integration Guide](docs/AIP.md)
 
 ## Quick start
 
-```cpp
+~~~cpp
 #include <minishield/minishield.hpp>
 
 int main() {
@@ -34,11 +37,46 @@ int main() {
         // Continue application processing.
     }
 }
-```
+~~~
+
+## UI Bridge — connect your own GUI
+
+The UI Bridge does not create a GUI. Use Qt, Dear ImGui, GTK, or another toolkit to build the interface, then connect its native events to MiniShield bindings:
+
+~~~cpp
+#include <minishield/minishield.hpp>
+#include <minishield/ui.hpp>
+
+ms::Shield shield;
+shield.protect();
+
+ms::UIBridge ui(shield);
+
+auto protect_button = ui.button("protect")
+    .on_click(ms::action::enable_protection);
+
+auto custom_button = ui.button("custom")
+    .on_click([] {
+        // Your own application logic.
+    });
+
+auto protection_toggle = ui.toggle("protection")
+    .bind(ms::property::protection_enabled);
+
+// Connect GUI signals to:
+// protect_button.click();
+// custom_button.click();
+// protection_toggle.set(gui_checked);
+//
+// Refresh widget state from:
+// protection_toggle.value();
+~~~
+
+The bridge also exposes ui.statistics() and ui.logging_status() for dashboard panels. It is a native, in-process C++ API—not an HTTP server or remote-control endpoint. See the UI Bridge Integration Guide.
 
 ## AIP — local decoy preparation
 
-```cpp
+~~~cpp
 #include <minishield/aip.hpp>
 
 int main() {
@@ -51,17 +89,15 @@ int main() {
     const auto resource = aip.read_decoy_resource("/environment/system.json");
     aip.deactivate();
 }
-```
+~~~
 
-For external enforcement, the host application must implement `ms::AIPAccessController`, block the original target and allow only the isolated decoy across every Agent access path. The controller must outlive `AIP` and fail closed. AIP includes only static synthetic resources and bounded JSONL handoff; it does not include a network listener, proxy, database server, or code executor.
-
-See [AIP integration guide](docs/AIP.md) and the [Complete API Reference](docs/API_REFERENCE.md).
+For external enforcement, the host application must implement ms::AIPAccessController, block the original target and allow only the isolated decoy across every Agent access path. The controller must outlive AIP and fail closed. AIP includes only static synthetic resources and bounded JSONL handoff; it does not include a network listener, proxy, database server, or code executor.
 
 ## Hybrid logging
 
-Logging is opt-in and must be configured before `protect()`:
+Logging is opt-in and must be configured before protect():
 
-```cpp
+~~~cpp
 ms::Shield shield;
 shield.rate_limit(20.0, 5.0)
       .log_to("logs/minishield.log", 8U * 1024U * 1024U)
@@ -69,43 +105,44 @@ shield.rate_limit(20.0, 5.0)
 shield.protect();
 shield.flush_logs();
 const auto log_status = shield.logging_status();
-```
+~~~
 
-`logging_status()` returns `lines_written`, `write_failures`, and `rotation_failures`. Failed file opens, writes, and rotations are observable; a failed rotation does not append to an oversized active file.
+logging_status() returns lines_written, write_failures, and rotation_failures. Failed file opens, writes, and rotations are observable; a failed rotation does not append to an oversized active file.
 
-All `LogWriter` instances in one process that resolve to the same normalized absolute path share a path state and mutex. This protects size checks, writes, and rotation between separate `Shield` instances. When writers configure different positive size limits, the strictest (smallest) limit remains in force for that path-state lifetime. A writer configured with a zero limit refuses its own writes without disabling other writers. This does not coordinate separate processes or distinct symlink/hard-link aliases.
+All LogWriter instances in one process that resolve to the same normalized absolute path share a path state and mutex. This protects size checks, writes, and rotation between separate Shield instances. When writers configure different positive size limits, the strictest (smallest) limit remains in force for that path-state lifetime. A writer configured with a zero limit refuses its own writes without disabling other writers. This does not coordinate separate processes or distinct symlink/hard-link aliases.
 
-Writes remain synchronous and flushed per line. This is a reliability patch, not an asynchronous logger: disk I/O and the per-logger mutex can still add request-path latency. Stop and join all request threads before destroying the `Shield`. `flush_logs()` is serialized with event recording.
+Writes remain synchronous and flushed per line. This is a reliability patch, not an asynchronous logger: disk I/O and the per-logger mutex can still add request-path latency. Stop and join all request threads before destroying the Shield. flush_logs() is serialized with event recording.
 
 A flush emits the current partial-second timeline snapshot. More requests in the same second after that flush may produce another partial snapshot with the same second timestamp; consumers should aggregate those rows for a full-second total.
 
 ## Build and test
 
-```bash
+~~~bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 1
 ctest --test-dir build --output-on-failure
-```
+~~~
 
 ThreadSanitizer build (GCC or Clang):
 
-```bash
+~~~bash
 cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMINISHIELD_ENABLE_TSAN=ON
 cmake --build build-tsan --parallel 1
 ctest --test-dir build-tsan --output-on-failure
-```
+~~~
 
-Tests cover concurrent request logging, concurrent flushing, multiple `Shield` instances sharing one path, rotation under concurrent writers, invalid-input event classification, and visible I/O failures.
+Tests cover concurrent request logging, concurrent flushing, multiple Shield instances sharing one path, rotation under concurrent writers, invalid-input event classification, visible I/O failures, AIP behavior, and UI bindings/callbacks.
 
 ## Integration notes
 
-- Configure the `Shield` and call `protect()` before starting worker threads.
-- Keep the `Shield` alive until every worker using it has stopped and been joined.
+- Configure the Shield and call protect() before starting worker threads.
+- Keep the Shield alive until every worker and UI binding using it has stopped.
 - Supply a stable, server-validated client key; do not blindly trust forwarded-IP headers.
 - Populate metadata from parsed values and enforce parser/streaming limits before buffering untrusted bodies.
 - Protect log files because they may contain client identifiers.
 - Use upstream network controls for volumetric traffic and shared/distributed rate limiting.
+- Restrict administrative GUI actions to trusted users. The UI Bridge does not provide authentication or authorization.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See LICENSE.
