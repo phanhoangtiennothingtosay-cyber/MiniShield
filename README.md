@@ -74,6 +74,8 @@ auto protection_toggle = ui.toggle("protection")
 
 The bridge also exposes ui.statistics() and ui.logging_status() for dashboard panels. It is a native, in-process C++ API—not an HTTP server or remote-control endpoint. See the UI Bridge Integration Guide.
 
+Keep each binding alive while its GUI widget can invoke it. Stop or disconnect GUI callbacks before destroying the associated `Shield`.
+
 ## AIP — local decoy preparation
 
 ~~~cpp
