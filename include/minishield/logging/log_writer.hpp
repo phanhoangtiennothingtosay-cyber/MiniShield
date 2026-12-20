@@ -151,6 +151,14 @@ public:
             return false;
         }
 
+        // Check close as well: some filesystems report delayed write errors
+        // only when the stream is closed.
+        out.close();
+        if (out.fail()) {
+            record_write_failure();
+            return false;
+        }
+
         lines_written_.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
