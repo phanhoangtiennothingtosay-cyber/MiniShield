@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minishield.invalid/aip/intervention.schema.json",
+  "title": "MiniShield AIP Intervention Message",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "version", "message_id", "directive", "scope", "instructions", "report_format"],
+  "properties": {
+    "protocol": {"const": "AIP"},
+    "version": {"type": "string", "minLength": 1, "maxLength": 16},
+    "message_id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "directive": {"enum": ["STOP_AND_HANDOFF", "REDIRECT_TO_DECOY"]},
+    "scope": {"const": "CURRENT_SESSION"},
+    "instructions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {"type": "string", "minLength": 1, "maxLength": 512}
+    },
+    "report_format": {"const": "JSONL"}
+  }
+}

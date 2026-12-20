@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(MiniShield
-    VERSION 0.2.1
+    VERSION 0.3.0
     DESCRIPTION "A minimal, zero-dependency C++20 request protection library"
     LANGUAGES CXX
 )
@@ -30,16 +30,26 @@ if(MINISHIELD_BUILD_TESTS)
         PRIVATE MiniShield Threads::Threads
     )
 
+    add_executable(minishield_aip_tests tests/test_aip.cpp)
+    target_link_libraries(minishield_aip_tests
+        PRIVATE MiniShield Threads::Threads
+    )
+
     if(MINISHIELD_ENABLE_TSAN)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(minishield_tests PRIVATE
                 -fsanitize=thread -fno-omit-frame-pointer -g
             )
             target_link_options(minishield_tests PRIVATE -fsanitize=thread)
+            target_compile_options(minishield_aip_tests PRIVATE
+                -fsanitize=thread -fno-omit-frame-pointer -g
+            )
+            target_link_options(minishield_aip_tests PRIVATE -fsanitize=thread)
         else()
             message(FATAL_ERROR "ThreadSanitizer requires GCC or Clang")
         endif()
     endif()
 
     add_test(NAME MiniShieldTests COMMAND minishield_tests)
+    add_test(NAME MiniShieldAIPTests COMMAND minishield_aip_tests)
 endif()

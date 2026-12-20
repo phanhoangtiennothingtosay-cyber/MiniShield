@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minishield.invalid/aip/finding.schema.json",
+  "title": "MiniShield AIP Security Finding",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event", "finding_id", "asset", "category", "severity", "confidence", "summary", "evidence", "status"],
+  "properties": {
+    "event": {"const": "SECURITY_FINDING"},
+    "finding_id": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "asset": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "category": {"type": "string", "maxLength": 1024},
+    "severity": {"type": "string", "maxLength": 1024},
+    "confidence": {"type": "string", "maxLength": 1024},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "evidence": {"type": "string", "maxLength": 1024},
+    "status": {"enum": ["NEW", "KNOWN", "UPDATED", "UNCONFIRMED", "NEEDS_REVIEW"]}
+  }
+}
