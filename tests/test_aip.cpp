@@ -157,6 +157,23 @@ int main() {
     ms::AIP invalid_session(invalid_session_config);
     CHECK(invalid_session.activate().error == ms::AIPError::InvalidConfiguration);
 
+    // Invalid UTF-8 is rejected so exported JSONL remains valid JSON text.
+    ms::AIPConfig invalid_utf8_session_config;
+    invalid_utf8_session_config.session_id = std::string("\\xC0\\xAF", 2);
+    ms::AIP invalid_utf8_session(invalid_utf8_session_config);
+    CHECK(invalid_utf8_session.activate().error ==
+          ms::AIPError::InvalidConfiguration);
+
+    ms::AIP utf8_guard;
+    CHECK(static_cast<bool>(utf8_guard.activate()));
+    CHECK(!utf8_guard.record_interaction(
+        "/environment/system.json", std::string("\\xFF", 1)));
+    auto invalid_utf8_finding = finding;
+    invalid_utf8_finding.id = "MS-AIP-UTF8";
+    invalid_utf8_finding.evidence = std::string("\\xC3", 1);
+    CHECK(utf8_guard.add_finding(invalid_utf8_finding) ==
+          ms::FindingAddResult::Rejected);
+
     // Concurrent host-observed interactions remain bounded and race-free.
     ms::AIPConfig concurrent_config;
     concurrent_config.max_events = 256;

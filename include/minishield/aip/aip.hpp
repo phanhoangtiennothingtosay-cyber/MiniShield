@@ -112,7 +112,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if ((status_ != AIPStatus::Prepared && status_ != AIPStatus::Enforced) ||
             !DecoyEnvironment::contains(path) ||
-            action.empty() || action.size() > config_.max_field_bytes) {
+            action.empty() || action.size() > config_.max_field_bytes ||
+            !detail::valid_utf8(action)) {
             return false;
         }
         return append_audit_event_locked("DECOY_INTERACTION", path, action);
@@ -202,7 +203,7 @@ public:
 
 private:
     [[nodiscard]] bool valid_field(std::string_view value) const noexcept {
-        return value.size() <= config_.max_field_bytes;
+        return value.size() <= config_.max_field_bytes && detail::valid_utf8(value);
     }
 
     [[nodiscard]] bool append_audit_event_locked(std::string_view event,
@@ -211,7 +212,10 @@ private:
         if (audit_status_.events_recorded >= config_.max_events ||
             event.size() > config_.max_field_bytes ||
             resource.size() > config_.max_field_bytes ||
-            action.size() > config_.max_field_bytes) {
+            action.size() > config_.max_field_bytes ||
+            !detail::valid_utf8(event) ||
+            !detail::valid_utf8(resource) ||
+            !detail::valid_utf8(action)) {
             ++audit_status_.events_dropped;
             return false;
         }
