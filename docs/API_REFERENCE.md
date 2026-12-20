@@ -164,7 +164,7 @@ shield.log_to("logs/minishield.log", 8U * 1024U * 1024U);
 
 When the next line would exceed the limit, the active file is rotated to `<path>.1`; the previous `.1` is removed. This is a single-backup rotation policy, not multi-generation archival.
 
-**Performance and concurrency:** writes remain synchronous and flushed per line on the request path, so disk I/O can add latency. Each EventLogger serializes its timeline and file writes. All LogWriter instances in the same process that resolve to the same normalized absolute path share a path mutex around size checks, append, and rotation. Separate processes and distinct symlink/hard-link aliases are not coordinated.
+**Performance and concurrency:** writes remain synchronous and flushed per line on the request path, so disk I/O can add latency. Each EventLogger serializes its timeline and file writes. All LogWriter instances in the same process that resolve to the same normalized absolute path share a path state and mutex around size checks, append, and rotation. If writers configure different positive maximum sizes, the smallest limit remains effective for that path-state lifetime. A zero-limit writer refuses its own writes but does not disable other writers. Separate processes and distinct symlink/hard-link aliases are not coordinated.
 
 **Error reporting:** failed opens, writes, and rotations are counted. A failed rotation prevents appending to an oversized active file. The admission result is not changed by logging failure; applications should inspect `logging_status()` when they need operational visibility.
 
@@ -437,7 +437,7 @@ Callers constructing `TokenBucket` directly are responsible for supplying valid 
 
 - `RateLimiter` serializes client-map and token-bucket operations with a mutex; statistics use atomics.
 - `EventLogger` serializes its timeline, timestamp assignment, event order, and flush operation with a mutex. Wall-clock seconds are clamped so a backwards system-clock adjustment cannot move the timeline backwards.
-- `LogWriter` instances targeting the same normalized absolute path share a mutex within one process, covering file-size checks, append, and rotation.
+- `LogWriter` instances targeting the same normalized absolute path share a path state and mutex within one process, covering file-size checks, append, and rotation. The strictest positive size limit among those writers remains effective for the path-state lifetime.
 - This path lock is process-local. Separate processes and different symlink/hard-link aliases can still race on the same underlying file.
 - Configure a `Shield` before starting worker threads. Do not mutate configuration after `protect()`.
 - Keep the `Shield` alive until all request-processing threads have stopped and been joined. Destruction concurrent with calls on the same object is unsupported.
