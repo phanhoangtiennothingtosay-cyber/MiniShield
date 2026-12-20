@@ -2,6 +2,7 @@
 
 #include "minishield/core/types.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <filesystem>
@@ -21,27 +22,50 @@ namespace minishield {
 // Independent processes and distinct symlink/hard-link aliases are not coordinated.
 class LogWriter {
 private:
-    struct PathMutexRegistry {
+    struct PathState {
+        explicit PathState(std::size_t initial_max_bytes)
+            : max_bytes(initial_max_bytes) {}
+
         std::mutex mutex;
-        std::unordered_map<std::string, std::weak_ptr<std::mutex>> locks;
+        // The strictest positive size cap requested by any writer for this
+        // path remains in force for this PathState lifetime.
+        std::size_t max_bytes;
     };
 
-    static std::shared_ptr<std::mutex> acquire_path_mutex(const std::string& key) {
-        static PathMutexRegistry registry;
+    struct PathStateRegistry {
+        std::mutex mutex;
+        std::unordered_map<std::string, std::weak_ptr<PathState>> states;
+    };
+
+    static std::shared_ptr<PathState> acquire_path_state(
+        const std::string& key, std::size_t requested_max_bytes) {
+        static PathStateRegistry registry;
         std::lock_guard<std::mutex> lock(registry.mutex);
-        auto it = registry.locks.find(key);
-        if (it != registry.locks.end()) {
-            if (auto existing = it->second.lock()) return existing;
+
+        auto it = registry.states.find(key);
+        if (it != registry.states.end()) {
+            if (auto existing = it->second.lock()) {
+                // Lock order: registry -> path state. Writers never acquire
+                // registry while holding a path-state mutex.
+                std::lock_guard<std::mutex> path_lock(existing->mutex);
+                if (requested_max_bytes > 0) {
+                    existing->max_bytes = std::min(
+                        existing->max_bytes, requested_max_bytes);
+                }
+                return existing;
+            }
         }
 
-        auto created = std::make_shared<std::mutex>();
-        registry.locks[key] = created;
+        auto created = std::make_shared<PathState>(
+            requested_max_bytes == 0
+                ? std::numeric_limits<std::size_t>::max()
+                : requested_max_bytes);
+        registry.states[key] = created;
 
-        // Bound registry growth when applications create many temporary paths.
-        if (registry.locks.size() > 128) {
-            for (auto current = registry.locks.begin();
-                 current != registry.locks.end();) {
-                if (current->second.expired()) current = registry.locks.erase(current);
+        if (registry.states.size() > 128) {
+            for (auto current = registry.states.begin();
+                 current != registry.states.end();) {
+                if (current->second.expired()) current = registry.states.erase(current);
                 else ++current;
             }
         }
@@ -60,7 +84,7 @@ public:
     explicit LogWriter(std::string path = "minishield.log",
                        std::size_t max_bytes = 8U * 1024U * 1024U)
         : path_(normalize_path(std::move(path))), max_bytes_(max_bytes) {
-        if (!path_.empty()) path_mutex_ = acquire_path_mutex(path_);
+        if (!path_.empty()) path_state_ = acquire_path_state(path_, max_bytes_);
     }
 
     LogWriter(const LogWriter&) = delete;
@@ -69,16 +93,17 @@ public:
     LogWriter& operator=(LogWriter&&) = delete;
 
     [[nodiscard]] bool write_line(std::string_view line) {
-        if (path_.empty() || max_bytes_ == 0 || !path_mutex_) {
+        if (path_.empty() || max_bytes_ == 0 || !path_state_) {
             record_write_failure();
             return false;
         }
 
         // Serialize size inspection, rotation, append, and flush across all
         // writers that resolve to the same normalized path.
-        std::lock_guard<std::mutex> lock(*path_mutex_);
+        std::lock_guard<std::mutex> lock(path_state_->mutex);
+        const std::size_t effective_max_bytes = path_state_->max_bytes;
 
-        if (line.size() >= max_bytes_ ||
+        if (line.size() >= effective_max_bytes ||
             line.size() > static_cast<std::size_t>(
                 std::numeric_limits<std::streamsize>::max())) {
             record_write_failure();
@@ -104,7 +129,7 @@ public:
 
         if (current_size > max_bytes_ ||
             static_cast<std::uintmax_t>(needed) >
-                static_cast<std::uintmax_t>(max_bytes_) - current_size) {
+                static_cast<std::uintmax_t>(effective_max_bytes) - current_size) {
             if (!rotate_locked(active_exists)) {
                 rotation_failures_.fetch_add(1, std::memory_order_relaxed);
                 record_write_failure();
@@ -158,7 +183,7 @@ private:
 
     std::string path_;
     std::size_t max_bytes_;
-    std::shared_ptr<std::mutex> path_mutex_;
+    std::shared_ptr<PathState> path_state_;
     std::atomic<std::uint64_t> lines_written_{0};
     std::atomic<std::uint64_t> write_failures_{0};
     std::atomic<std::uint64_t> rotation_failures_{0};
