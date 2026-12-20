@@ -58,46 +58,39 @@ public:
         clients_.reserve(std::min<std::size_t>(config_.max_clients, 1024));
     }
 
-    [[nodiscard]] bool allow(std::string_view client_key, double cost = 1.0) {
-        if (client_key.empty() ||
-            client_key.size() > config_.max_key_length ||
-            !std::isfinite(cost) ||
-            cost <= 0.0 ||
-            cost > config_.capacity) {
+    // Detailed result preserves the legacy bool API while distinguishing invalid input.
+    [[nodiscard]] RateLimitResult check(std::string_view client_key, double cost = 1.0) {
+        if (client_key.empty() || client_key.size() > config_.max_key_length ||
+            !std::isfinite(cost) || cost <= 0.0 || cost > config_.capacity) {
             statistics_.record_invalid();
-            return false;
+            return RateLimitResult::Invalid;
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
         const auto now = Clock::now();
         std::string owned_key(client_key);
         auto it = clients_.find(owned_key);
-
         if (it == clients_.end()) {
-            if (clients_.size() >= config_.max_clients) {
-                cleanup_expired(now);
-            }
-
+            if (clients_.size() >= config_.max_clients) cleanup_expired(now);
             if (clients_.size() >= config_.max_clients) {
                 statistics_.record_rejected();
-                return false;
+                return RateLimitResult::RateLimited;
             }
-
             it = clients_.emplace(
-                std::move(owned_key),
-                ClientState(config_, now)
-            ).first;
+                std::move(owned_key), ClientState(config_, now)).first;
         }
 
         it->second.last_seen = now;
-
         if (!it->second.bucket.consume(cost, now)) {
             statistics_.record_rejected();
-            return false;
+            return RateLimitResult::RateLimited;
         }
-
         statistics_.record_accepted();
-        return true;
+        return RateLimitResult::Accepted;
+    }
+
+    [[nodiscard]] bool allow(std::string_view client_key, double cost = 1.0) {
+        return check(client_key, cost) == RateLimitResult::Accepted;
     }
 
     void record_invalid() noexcept {
