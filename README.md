@@ -51,7 +51,7 @@ const auto log_status = shield.logging_status();
 
 `logging_status()` returns `lines_written`, `write_failures`, and `rotation_failures`. Failed file opens, writes, and rotations are observable; a failed rotation does not append to an oversized active file.
 
-All `LogWriter` instances in one process that resolve to the same normalized absolute path share a path mutex. This protects size checks, writes, and rotation between separate `Shield` instances. It does not coordinate separate processes or distinct symlink/hard-link aliases.
+All `LogWriter` instances in one process that resolve to the same normalized absolute path share a path state and mutex. This protects size checks, writes, and rotation between separate `Shield` instances. When writers configure different positive size limits, the strictest (smallest) limit remains in force for that path-state lifetime. A writer configured with a zero limit refuses its own writes without disabling other writers. This does not coordinate separate processes or distinct symlink/hard-link aliases.
 
 Writes remain synchronous and flushed per line. This is a reliability patch, not an asynchronous logger: disk I/O and the per-logger mutex can still add request-path latency. Stop and join all request threads before destroying the `Shield`. `flush_logs()` is serialized with event recording.
 
