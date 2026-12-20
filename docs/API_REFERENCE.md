@@ -182,8 +182,8 @@ When logging is disabled or the Shield has not been initialized, the returned sn
 
 ```cpp
 const auto status = shield.logging_status();
-std::cout << "Log write failures: " << status.write_failures << '\\n';
-std::cout << "Rotation failures: " << status.rotation_failures << '\\n';
+std::cout << "Log write failures: " << status.write_failures << '\n';
+std::cout << "Rotation failures: " << status.rotation_failures << '\n';
 ```
 ### `suspicion_threshold(std::uint64_t rejected_count, std::uint64_t window_seconds)`
 
