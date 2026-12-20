@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(MiniShield
-    VERSION 0.3.0
+    VERSION 0.3.1
     DESCRIPTION "A minimal, zero-dependency C++20 request protection library"
     LANGUAGES CXX
 )
@@ -26,25 +26,25 @@ if(MINISHIELD_BUILD_TESTS)
     find_package(Threads REQUIRED)
 
     add_executable(minishield_tests tests/test_main.cpp)
-    target_link_libraries(minishield_tests
-        PRIVATE MiniShield Threads::Threads
-    )
+    target_link_libraries(minishield_tests PRIVATE MiniShield Threads::Threads)
 
     add_executable(minishield_aip_tests tests/test_aip.cpp)
-    target_link_libraries(minishield_aip_tests
-        PRIVATE MiniShield Threads::Threads
-    )
+    target_link_libraries(minishield_aip_tests PRIVATE MiniShield Threads::Threads)
+
+    add_executable(minishield_ui_tests tests/test_ui.cpp)
+    target_link_libraries(minishield_ui_tests PRIVATE MiniShield Threads::Threads)
 
     if(MINISHIELD_ENABLE_TSAN)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options(minishield_tests PRIVATE
-                -fsanitize=thread -fno-omit-frame-pointer -g
-            )
-            target_link_options(minishield_tests PRIVATE -fsanitize=thread)
-            target_compile_options(minishield_aip_tests PRIVATE
-                -fsanitize=thread -fno-omit-frame-pointer -g
-            )
-            target_link_options(minishield_aip_tests PRIVATE -fsanitize=thread)
+            foreach(test_target IN ITEMS
+                    minishield_tests
+                    minishield_aip_tests
+                    minishield_ui_tests)
+                target_compile_options(${test_target} PRIVATE
+                    -fsanitize=thread -fno-omit-frame-pointer -g
+                )
+                target_link_options(${test_target} PRIVATE -fsanitize=thread)
+            endforeach()
         else()
             message(FATAL_ERROR "ThreadSanitizer requires GCC or Clang")
         endif()
@@ -52,4 +52,5 @@ if(MINISHIELD_BUILD_TESTS)
 
     add_test(NAME MiniShieldTests COMMAND minishield_tests)
     add_test(NAME MiniShieldAIPTests COMMAND minishield_aip_tests)
+    add_test(NAME MiniShieldUITests COMMAND minishield_ui_tests)
 endif()

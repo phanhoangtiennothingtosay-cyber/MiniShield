@@ -1,16 +1,36 @@
 # Changelog
 
-## [0.3.0] - Unreleased
+## [0.3.1] - Unreleased
+
+### Added
+- Framework-neutral UI Bridge for connecting host-owned GUI widgets to MiniShield actions.
+- Button bindings for built-in protection/logging actions and user-defined C++ callbacks.
+- Toggle binding for two-way read/write access to protection state.
+- Management snapshots for request statistics and logging diagnostics.
+- Runtime protection enable/disable state, exposed through the trusted in-process management API.
+- UI Bridge integration guide and dedicated tests.
+
+### Compatibility
+- Existing request admission, logging, and AIP APIs remain available.
+- UI Bridge is opt-in through <minishield/ui.hpp>; no GUI framework or third-party dependency is introduced.
+- C++20 and header-only distribution are retained.
+
+### Limitations
+- The bridge is a native in-process API, not an HTTP/REST, IPC, or remote-control server.
+- The host application owns widgets, event-loop integration, refresh timing, authentication, and authorization.
+- Disabling protection bypasses both metadata validation and rate limiting; use only from a trusted administrative interface.
+
+## [0.3.0] - 2026-12-20
 
 ### Added
 - AIP intervention JSON templates and JSON Schemas for stop/handoff and decoy redirection.
 - A bounded, read-only in-memory decoy dataset containing synthetic records only.
-- Host-provided `AIPAccessController` integration with explicit `Prepared` versus `Enforced` states and fail-closed session blocking.
+- Host-provided AIPAccessController integration with explicit Prepared versus Enforced states and fail-closed session blocking.
 - Bounded JSONL interaction audit and deduplicated security-finding export.
-- Standalone `<minishield/aip.hpp>` API and dedicated AIP tests.
+- Standalone <minishield/aip.hpp> API and dedicated AIP tests.
 
 ### Compatibility
-- Existing `ms::Shield` APIs and v0.2.1 behavior remain unchanged.
+- Existing ms::Shield APIs and v0.2.1 behavior remain unchanged.
 - C++20 and zero third-party dependencies are retained.
 
 ### Limitations

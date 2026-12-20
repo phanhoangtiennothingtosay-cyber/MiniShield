@@ -6,6 +6,7 @@
 #include "minishield/protection/rate_limiter.hpp"
 #include "minishield/protection/request_guard.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -59,7 +60,6 @@ public:
         return *this;
     }
 
-    // Enables hybrid event + per-IP/per-second logging.
     Shield& log_to(std::string path,
                    std::size_t max_file_bytes = 8U * 1024U * 1024U) {
         ensure_configurable();
@@ -68,8 +68,6 @@ public:
         return *this;
     }
 
-    // Mark an IP suspicious after this many rejected requests in the window.
-    // This is a heuristic signal, not proof of malicious activity.
     Shield& suspicion_threshold(std::uint64_t rejected_count,
                                 std::uint64_t window_seconds) {
         ensure_configurable();
@@ -89,11 +87,27 @@ public:
                 log_path_, log_max_file_bytes_, config_.rate_limit.max_clients,
                 suspicion_count_, suspicion_window_seconds_);
         }
+        protection_enabled_.store(true, std::memory_order_release);
         return true;
+    }
+
+    // Runtime switch intended for trusted, in-process management interfaces.
+    // Disabling protection bypasses metadata checks and rate limiting.
+    [[nodiscard]] bool set_protection_enabled(bool enabled) noexcept {
+        if (!rate_limiter_) return false;
+        protection_enabled_.store(enabled, std::memory_order_release);
+        return true;
+    }
+
+    [[nodiscard]] bool protection_enabled() const noexcept {
+        return rate_limiter_ != nullptr &&
+               protection_enabled_.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] bool allow(std::string_view client_key) {
         if (!rate_limiter_) return false;
+        if (!protection_enabled_.load(std::memory_order_acquire)) return true;
+
         const auto result = rate_limiter_->check(client_key);
         if (logger_) logger_->record(client_key, to_log_event(result));
         return result == RateLimitResult::Accepted;
@@ -107,6 +121,7 @@ public:
     [[nodiscard]] bool admit(std::string_view client_key,
                              const RequestMetadata& request) {
         if (!rate_limiter_) return false;
+        if (!protection_enabled_.load(std::memory_order_acquire)) return true;
 
         if (request_guard_.inspect(request) != GuardResult::Accepted) {
             rate_limiter_->record_invalid();
@@ -157,6 +172,7 @@ private:
     RequestGuard request_guard_{};
     std::unique_ptr<RateLimiter> rate_limiter_;
     std::unique_ptr<EventLogger> logger_;
+    std::atomic<bool> protection_enabled_{false};
     std::string log_path_;
     std::size_t log_max_file_bytes_ = 8U * 1024U * 1024U;
     std::uint64_t suspicion_count_ = 10;
