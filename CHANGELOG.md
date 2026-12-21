@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.2] - Unreleased
+
+### Security
+- Make Shield initialization transactional and fail closed on invalid rate/request-guard configuration.
+- Require explicit opt-in before runtime protection can be disabled.
+- Require scoped AIP enforcement receipts and confirmed session blocking; distinguish attested surfaces from universal isolation.
+- Bound client tracking, timeline windows, request sizes and keys; use O(1) LRU timeline eviction and avoid per-key timeline allocation at client-capacity rejection.
+- Escape log control bytes and reject direct active-log symlinks.
+- Synchronize UI binding snapshots and serialize callback invocation; distinguish callback failure after a committed toggle.
+
+### Added
+- AIP policy generation and declared access-surface reporting.
+- Monotonic per-session audit sequence and process-unique default session correlation IDs.
+- Security regression tests for fail-closed configuration, AIP receipts, UI authorization, callback concurrency, client churn and log encoding.
+
 ## [0.3.1] - Unreleased
 
 ### Added
