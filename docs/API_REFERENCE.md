@@ -198,7 +198,7 @@ Configures the repeated-rate-limit heuristic used by the hybrid logger.
 - The counter applies to rate-limited rejections, not invalid request metadata.
 - A zero window is normalized to one second.
 - A threshold of zero disables suspicion markers.
-- When a tracked client first reaches the threshold, the logger emits `SUSPICIOUS_ACTIVITY`.
+- The suspicion window is limited to 60 seconds. When a tracked client first reaches the threshold, the logger emits `SUSPICIOUS_ACTIVITY`.
 
 ```cpp
 shield.suspicion_threshold(20, 10); // 20 rate-limited requests in 10 seconds
@@ -411,7 +411,7 @@ The lower-level `RateLimiter::allow(client_key, cost)` accepts an optional cost 
 - `max_key_length = 128`
 - `idle_timeout = 120` seconds
 
-If any of these rate-limit settings is invalid, the current implementation replaces the entire config with default values.
+Invalid or excessive rate-limit settings are rejected with `std::invalid_argument` when constructing a RateLimiter; `Shield::protect()` catches setup failure and returns false.
 
 ### `GuardConfig` and `RequestGuard`
 
@@ -436,7 +436,7 @@ if (bucket.consume(1.0)) {
 }
 ```
 
-Callers constructing `TokenBucket` directly are responsible for supplying valid positive finite capacity and refill values. Prefer `RateLimiter` or `Shield` for validated configuration.
+`TokenBucket` validates positive finite capacity and refill values and throws `std::invalid_argument` when they are invalid or exceed the hard maximum.
 
 ## 10. Thread-safety and lifecycle
 
@@ -498,7 +498,7 @@ MiniShield helps an application reject excessive or malformed requests after the
 
 Deploy it alongside parser-level limits, connection caps, timeouts, reverse-proxy controls, and upstream network protection.
 
-## 14. Agent Intervention Protocol (AIP) — v0.3.0
+## 14. Agent Intervention Protocol (AIP) — v0.3.2
 
 AIP is an optional module included with:
 
@@ -520,19 +520,38 @@ Without a host access controller, `activate()` prepares only the local in-memory
 
 ### Host-enforced decoy access
 
-For external-session enforcement, implement `ms::AIPAccessController` in the host application and pass it to `ms::AIP`:
+The host adapter must enforce access at the actual Gateway/tool broker/runtime boundary. Every lifecycle operation is bound to the exact AIP `session_id`.
 
 ```cpp
 class HostAccessController final : public ms::AIPAccessController {
 public:
-    bool enforce_decoy_only() noexcept override {
-        // Atomically deny the original target and permit only the isolated decoy.
-        return gateway_.apply_decoy_only_policy();
+    bool enforce_decoy_only(std::string_view session_id) noexcept override {
+        return gateway_.apply_decoy_only_policy(session_id);
     }
 
-    void block_session() noexcept override {
-        // Fail closed; never restore the original target route.
-        gateway_.deny_session();
+    std::optional<ms::AIPEnforcementReceipt>
+    enforcement_receipt(std::string_view session_id) const override {
+        return ms::AIPEnforcementReceipt{
+            std::string(session_id),
+            gateway_.policy_generation(session_id),
+            {"tool-broker", "network-gateway"}
+        };
+    }
+
+    bool enforcement_is_active(
+        std::string_view session_id,
+        const ms::AIPEnforcementReceipt& receipt) const noexcept override {
+        return gateway_.policy_generation(session_id) == receipt.policy_generation &&
+               gateway_.decoy_policy_is_active(session_id);
+    }
+
+    void block_session(std::string_view session_id) noexcept override {
+        gateway_.deny_session(session_id);
+    }
+
+    bool block_session_confirmed(std::string_view session_id) noexcept override {
+        block_session(session_id);
+        return gateway_.session_is_blocked(session_id);
     }
 
 private:
@@ -540,7 +559,11 @@ private:
 };
 ```
 
-The adapter is implemented by the host. It returns an `AIPEnforcementReceipt` with a nonzero policy generation and identifiers for the access surfaces it controls. AIP then calls `enforcement_is_active(receipt)` before reporting `AIPStatus::EnforcedOnDeclaredSurfaces` (compatibility alias: `Enforced`). This is a host attestation scoped to those surfaces, not independent proof of unknown routes. The host must block unregistered paths at its actual Gateway/runtime/OS boundary. During teardown, `block_session_confirmed(session_id)` must confirm that the session is blocked; a false result is surfaced as `BlockUnconfirmed`. A JSON prompt cannot enforce access control.
+AIP accepts enforcement only when the receipt echoes the exact session ID, has a nonzero policy generation and lists unique printable access-surface identifiers, and the controller confirms that this same generation is active for this session. AIP exposes the declared coverage through `covered_access_surfaces()` and `policy_generation()`.
+
+This is scoped host attestation, not proof about unknown APIs or routes outside those surfaces. The host must deny unregistered tools/routes at its actual trust boundary. During teardown, the controller must confirm that the same session is blocked. Missing receipts, stale policy generations, cross-session receipts or unconfirmed blocking fail closed.
+
+The controller's methods run without AIP's state mutex. Lifecycle re-entry/concurrent transitions return `AIPError::OperationInProgress`. Prefer the `std::shared_ptr<AIPAccessController>` constructor for lifetime ownership; the reference constructor remains borrowed and the controller must outlive AIP.
 
 ### States and result
 
@@ -572,13 +595,13 @@ Defaults: 128 audit events, 32 findings, 64 KiB audit output, and 512 bytes per 
 
 ### Lifecycle and concurrency
 
-AIP serializes its methods with an internal mutex. The host controller must outlive AIP. Stop and join host adapter workers before destroying AIP. Deactivation keeps a controlled host session blocked. Do not call back into the same AIP instance from an access-controller callback.
+AIP uses a lifecycle-operation mutex and a separate state mutex. The host controller must outlive AIP when passed by reference; shared ownership is also supported. Stop and join host adapter workers before destroying AIP. Deactivation reports whether the host confirmed that the same session is blocked.
 
 AIP is optional and does not alter the existing `ms::Shield` admission-control API.
 
 
 
-## 15. UI Bridge — v0.3.1
+## 15. UI Bridge — v0.3.2
 
 Include the optional, framework-neutral API with:
 
@@ -628,7 +651,7 @@ The host toolkit controls its refresh cadence. A state change made elsewhere thr
 - `ui.set_protection_enabled(bool)`: changes runtime protection state.
 - `ui.flush_logs()`: flushes pending timeline records.
 
-Disabling protection intentionally bypasses metadata validation and rate limiting; bypassed requests are not counted or logged. Restrict this operation to trusted administrative UI controls.
+Runtime disable is denied by default. Applications must call `shield.allow_runtime_disable()` before `protect()` to opt in; use only when the host authenticates and authorizes the administrative UI. Disabling protection bypasses metadata validation and rate limiting; bypassed requests are not counted or logged.
 
 The bridge provides no authentication or authorization. The host application must restrict who can invoke management actions and keep the `Shield` alive until all bindings and their callbacks have stopped.
 
