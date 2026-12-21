@@ -570,7 +570,7 @@ The controller's methods run without AIP's state mutex. Lifecycle re-entry/concu
 - `Inactive`: not activated.
 - `Prepared`: local synthetic decoy prepared; external access is not enforced.
 - `Enforced`: host adapter reports decoy-only access enforced.
-- `Failed`: validation or host enforcement failed; the host session is blocked when a controller is available.
+`Failed`: validation or enforcement failed. Blocking is attempted; whether the host confirmed the block is conveyed separately by `AIPError::BlockUnconfirmed`.
 - `Stopped`: deactivated; the host session remains blocked.
 
 `AIPResult` exposes `error`, `status`, explicit boolean conversion, `enforced()`, and `message()`. It uses a C++20-compatible result type; no C++23 `std::expected` dependency is required.
@@ -641,7 +641,7 @@ const bool current = protection.value(); // read on GUI refresh
 const auto result = protection.set(gui_checked); // write from GUI event
 ```
 
-The host toolkit controls its refresh cadence. A state change made elsewhere through `Shield::set_protection_enabled()` appears on the next `value()` read. The built-in v0.3.1 property is `protection_enabled`.
+The host toolkit controls its refresh cadence. A state change made elsewhere through `Shield::set_protection_enabled()` appears on the next `value()` read. The built-in v0.3.2 property is `protection_enabled`.
 
 ### Data for management panels
 
