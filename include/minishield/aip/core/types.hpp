@@ -10,15 +10,20 @@ enum class AIPStatus {
     Inactive,
     Prepared,
     Enforced,
+    EnforcedOnDeclaredSurfaces = Enforced,
     Failed,
-    Stopped
+    Stopped,
+    Enforcing,
+    Stopping
 };
 
 enum class AIPError {
     None,
     InvalidConfiguration,
     AccessGateRejected,
-    AlreadyStopped
+    AlreadyStopped,
+    EnforcementReceiptInvalid,
+    BlockUnconfirmed
 };
 
 struct AIPResult {
@@ -37,14 +42,18 @@ struct AIPResult {
         switch (error) {
             case AIPError::None:
                 return status == AIPStatus::Enforced
-                    ? "Decoy access policy is enforced"
-                    : "Local decoy is prepared; external access is not enforced";
+                    ? "Access policy was attested for declared host-controlled surfaces only"
+                    : "Local synthetic decoy is prepared; external access is not enforced";
             case AIPError::InvalidConfiguration:
                 return "AIP configuration is invalid or exceeds hard limits";
             case AIPError::AccessGateRejected:
-                return "The access controller could not enforce decoy-only access";
+                return "The access controller rejected the decoy-only policy";
             case AIPError::AlreadyStopped:
                 return "This AIP instance has already been stopped";
+            case AIPError::EnforcementReceiptInvalid:
+                return "The access controller did not provide a valid scoped enforcement receipt";
+            case AIPError::BlockUnconfirmed:
+                return "The controller did not confirm that the session is blocked";
         }
         return "Unknown AIP result";
     }
