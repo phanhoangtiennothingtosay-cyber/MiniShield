@@ -35,8 +35,13 @@ struct AIPResult {
         return error == AIPError::None;
     }
 
-    [[nodiscard]] bool enforced() const noexcept {
+    [[nodiscard]] bool enforced_on_declared_surfaces() const noexcept {
         return status == AIPStatus::Enforced;
+    }
+
+    // Compatibility convenience: this refers only to declared host surfaces.
+    [[nodiscard]] bool enforced() const noexcept {
+        return enforced_on_declared_surfaces();
     }
 
     [[nodiscard]] std::string_view message() const noexcept {
