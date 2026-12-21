@@ -11,6 +11,8 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <stdexcept>
+#include <chrono>
 #include <unordered_map>
 #include <utility>
 
@@ -27,15 +29,20 @@ private:
               last_seen(now) {}
     };
 
-    static RateLimitConfig normalize(RateLimitConfig config) {
+    static RateLimitConfig validate(RateLimitConfig config) {
         if (!std::isfinite(config.capacity) ||
             !std::isfinite(config.refill_per_second) ||
             config.capacity <= 0.0 ||
             config.refill_per_second <= 0.0 ||
+            config.capacity > hard_max_rate_value ||
+            config.refill_per_second > hard_max_rate_value ||
             config.max_clients == 0 ||
+            config.max_clients > hard_max_tracked_clients ||
             config.max_key_length == 0 ||
-            config.idle_timeout.count() <= 0) {
-            return RateLimitConfig{};
+            config.max_key_length > hard_max_client_key_length ||
+            config.idle_timeout.count() <= 0 ||
+            config.idle_timeout > std::chrono::hours(24 * 30)) {
+            throw std::invalid_argument("MiniShield rate-limit configuration is invalid or exceeds hard limits");
         }
         return config;
     }
@@ -53,7 +60,7 @@ private:
 
 public:
     explicit RateLimiter(RateLimitConfig config = {})
-        : config_(normalize(config)) {
+        : config_(validate(config)) {
         // Avoid a potentially huge eager allocation from user-supplied limits.
         clients_.reserve(std::min<std::size_t>(config_.max_clients, 1024));
     }
@@ -71,10 +78,15 @@ public:
         std::string owned_key(client_key);
         auto it = clients_.find(owned_key);
         if (it == clients_.end()) {
-            if (clients_.size() >= config_.max_clients) cleanup_expired(now);
+            if (!cleanup_initialized_ ||
+                now - last_cleanup_ >= std::chrono::seconds(1)) {
+                cleanup_expired(now);
+                last_cleanup_ = now;
+                cleanup_initialized_ = true;
+            }
             if (clients_.size() >= config_.max_clients) {
                 statistics_.record_rejected();
-                return RateLimitResult::RateLimited;
+                return RateLimitResult::ClientCapacityReached;
             }
             it = clients_.emplace(
                 std::move(owned_key), ClientState(config_, now)).first;
@@ -115,6 +127,8 @@ private:
     RateLimitConfig config_;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, ClientState> clients_;
+    Clock::time_point last_cleanup_{};
+    bool cleanup_initialized_ = false;
     Statistics statistics_;
 };
 
