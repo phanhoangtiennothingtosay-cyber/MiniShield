@@ -24,31 +24,34 @@ public:
     explicit TestAccessController(bool allow, bool provide_receipt = true)
         : allow_(allow), provide_receipt_(provide_receipt) {}
 
-    bool enforce_decoy_only() noexcept override {
+    bool enforce_decoy_only(std::string_view session_id) noexcept override {
         ++enforce_calls;
         if (on_enforce) on_enforce();
-        return allow_;
+        return allow_ && !session_id.empty();
     }
 
     std::optional<ms::AIPEnforcementReceipt>
-    enforcement_receipt() const override {
+    enforcement_receipt(std::string_view session_id) const override {
         if (!provide_receipt_) return std::nullopt;
-        return ms::AIPEnforcementReceipt{7, {"tool-broker", "network-gateway"}};
+        return ms::AIPEnforcementReceipt{
+            std::string(session_id), 7, {"tool-broker", "network-gateway"}};
     }
 
     bool enforcement_is_active(
+        std::string_view session_id,
         const ms::AIPEnforcementReceipt& receipt) const noexcept override {
-        return allow_ && receipt.policy_generation == 7;
+        return allow_ && receipt.session_id == session_id &&
+               receipt.policy_generation == 7;
     }
 
-    void block_session() noexcept override {
+    void block_session(std::string_view session_id) noexcept override {
         ++block_calls;
-        blocked = true;
+        blocked = !session_id.empty();
     }
 
-    bool block_session_confirmed() noexcept override {
-        block_session();
-        return confirm_block_;
+    bool block_session_confirmed(std::string_view session_id) noexcept override {
+        block_session(session_id);
+        return confirm_block_ && blocked;
     }
 
     bool allow_ = true;
@@ -175,18 +178,24 @@ int main() {
     // A receipt that the controller cannot re-confirm is not enforcement.
     class StaleReceiptController final : public ms::AIPAccessController {
     public:
-        bool enforce_decoy_only() noexcept override { return true; }
+        bool enforce_decoy_only(std::string_view session_id) noexcept override {
+            return !session_id.empty();
+        }
         std::optional<ms::AIPEnforcementReceipt>
-        enforcement_receipt() const override {
-            return ms::AIPEnforcementReceipt{9, {"tool-broker"}};
+        enforcement_receipt(std::string_view session_id) const override {
+            return ms::AIPEnforcementReceipt{
+                std::string(session_id), 9, {"tool-broker"}};
         }
         bool enforcement_is_active(
+            std::string_view,
             const ms::AIPEnforcementReceipt&) const noexcept override {
             return false;
         }
-        void block_session() noexcept override { blocked = true; }
-        bool block_session_confirmed() noexcept override {
-            block_session();
+        void block_session(std::string_view session_id) noexcept override {
+            blocked = !session_id.empty();
+        }
+        bool block_session_confirmed(std::string_view session_id) noexcept override {
+            block_session(session_id);
             return blocked;
         }
         bool blocked = false;
@@ -194,6 +203,36 @@ int main() {
     ms::AIP stale_aip(stale_gate);
     CHECK(stale_aip.activate().error == ms::AIPError::EnforcementReceiptInvalid);
     CHECK(stale_gate.blocked);
+
+    // A receipt cannot be replayed across AIP sessions.
+    class CrossSessionController final : public ms::AIPAccessController {
+    public:
+        bool enforce_decoy_only(std::string_view session_id) noexcept override {
+            return !session_id.empty();
+        }
+        std::optional<ms::AIPEnforcementReceipt>
+        enforcement_receipt(std::string_view) const override {
+            return ms::AIPEnforcementReceipt{
+                "another-session", 11, {"tool-broker"}};
+        }
+        bool enforcement_is_active(
+            std::string_view,
+            const ms::AIPEnforcementReceipt&) const noexcept override {
+            return true;
+        }
+        void block_session(std::string_view session_id) noexcept override {
+            blocked = !session_id.empty();
+        }
+        bool block_session_confirmed(std::string_view session_id) noexcept override {
+            block_session(session_id);
+            return blocked;
+        }
+        bool blocked = false;
+    } cross_session_gate;
+    ms::AIP cross_session_aip(cross_session_gate);
+    CHECK(cross_session_aip.activate().error ==
+          ms::AIPError::EnforcementReceiptInvalid);
+    CHECK(cross_session_gate.blocked);
 
     // A positive legacy bool without a scoped receipt cannot claim enforcement.
     TestAccessController no_receipt_gate(true, false);
