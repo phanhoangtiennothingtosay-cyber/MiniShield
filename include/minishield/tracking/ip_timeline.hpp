@@ -63,7 +63,14 @@ public:
         }
 
         Entry& entry = it->second;
+        // The timeline is monotonic even when a caller supplies a wall-clock
+        // timestamp that moves backwards. This also bounds rejection buckets
+        // to at most one entry per second in the fixed suspicion window.
+        if (entry.has_last_second && second < entry.last_second) {
+            second = entry.last_second;
+        }
         entry.last_second = second;
+        entry.has_last_second = true;
         if (entry.current.second != second) {
             entry.current = IpSecondSnapshot{};
             entry.current.client_key = key;
@@ -128,6 +135,7 @@ private:
         std::deque<std::pair<std::int64_t, std::uint64_t>> rejections;
         std::uint64_t rejection_total = 0;
         std::int64_t last_second = 0;
+        bool has_last_second = false;
         bool suspicious = false;
         std::list<std::string>::iterator lru_position;
     };
