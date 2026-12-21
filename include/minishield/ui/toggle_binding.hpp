@@ -76,12 +76,13 @@ public:
             }
 
             if (!shield_->initialized()) return {UIError::NotInitialized};
+
+            std::lock_guard<std::recursive_mutex> callback_lock(state_->callback_mutex);
             if (!shield_->set_protection_enabled(value)) {
                 return value ? UIResult{UIError::NotInitialized}
                              : UIResult{UIError::Unauthorized};
             }
 
-            std::lock_guard<std::recursive_mutex> callback_lock(state_->callback_mutex);
             try {
                 if (callback) callback(value);
             } catch (...) {
