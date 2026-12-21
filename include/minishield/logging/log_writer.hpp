@@ -112,6 +112,17 @@ public:
         const std::size_t needed = line.size() + 1U;
 
         std::error_code ec;
+        const auto active_link_status = std::filesystem::symlink_status(path_, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            record_write_failure();
+            return false;
+        }
+        if (!ec && std::filesystem::is_symlink(active_link_status)) {
+            // Never follow a direct symlink at the active log path.
+            record_write_failure();
+            return false;
+        }
+        ec.clear();
         const bool active_exists = std::filesystem::exists(path_, ec);
         if (ec) {
             record_write_failure();
