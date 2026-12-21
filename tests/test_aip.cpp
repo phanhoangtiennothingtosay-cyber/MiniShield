@@ -36,6 +36,11 @@ public:
         return ms::AIPEnforcementReceipt{7, {"tool-broker", "network-gateway"}};
     }
 
+    bool enforcement_is_active(
+        const ms::AIPEnforcementReceipt& receipt) const noexcept override {
+        return allow_ && receipt.policy_generation == 7;
+    }
+
     void block_session() noexcept override {
         ++block_calls;
         blocked = true;
@@ -166,6 +171,26 @@ int main() {
     CHECK(rejected.status() == ms::AIPStatus::Failed);
     CHECK(bad_gate.blocked);
     CHECK(bad_gate.block_calls == 1);
+
+    // A receipt that the controller cannot re-confirm is not enforcement.
+    class StaleReceiptController final : public ms::AIPAccessController {
+    public:
+        bool enforce_decoy_only() noexcept override { return true; }
+        std::optional<ms::AIPEnforcementReceipt>
+        enforcement_receipt() const override {
+            return ms::AIPEnforcementReceipt{9, {"tool-broker"}};
+        }
+        bool enforcement_is_active(
+            const ms::AIPEnforcementReceipt&) const noexcept override {
+            return false;
+        }
+        void block_session() noexcept override { blocked = true; }
+        bool block_session_confirmed() noexcept override { return blocked; }
+        bool blocked = false;
+    } stale_gate;
+    ms::AIP stale_aip(stale_gate);
+    CHECK(stale_aip.activate().error == ms::AIPError::EnforcementReceiptInvalid);
+    CHECK(stale_gate.blocked);
 
     // A positive legacy bool without a scoped receipt cannot claim enforcement.
     TestAccessController no_receipt_gate(true, false);
