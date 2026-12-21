@@ -1,4 +1,4 @@
-# MiniShield UI Bridge — v0.3.1
+# MiniShield UI Bridge — v0.3.2
 
 The UI Bridge lets an application connect its own GUI widgets to MiniShield. It does not create windows, render controls, run an event loop, or depend on a GUI framework.
 
@@ -13,6 +13,8 @@ Use any toolkit you prefer, such as Qt, Dear ImGui, GTK, or a Flutter native hos
 int main() {
     ms::Shield shield;
     shield.rate_limit(30.0, 10.0).max_clients(2048);
+    // Enable only when this GUI is a trusted administrative surface.
+    shield.allow_runtime_disable();
     shield.protect();
 
     ms::UIBridge ui(shield);
@@ -51,7 +53,7 @@ Supported built-in actions:
 | ms::action::disable_protection | Bypasses request metadata checks and rate limiting |
 | ms::action::flush_logs | Flushes pending log timeline records |
 
-Disabling protection is an explicit bypass: allow() and admit() return true without applying the guard or rate limiter. Bypassed requests are not added to rate-limit statistics or request logs. Expose this action only in a trusted administrative interface.
+Disabling protection is an explicit bypass: allow() and admit() return true without applying the guard or rate limiter. It is denied by default. To enable it, call shield.allow_runtime_disable() before protect(). Do so only when every path to this administrative action is authenticated and authorized by the host. Bypassed requests are not added to rate-limit statistics or request logs.
 
 ## 3. Register custom C++ callbacks
 
@@ -88,9 +90,9 @@ const auto result = protection_toggle.set(gui_checked);
 gui_set_checked(protection_toggle.value());
 ~~~
 
-value() reads the current Shield state; set(bool) writes it. A state change made elsewhere through Shield::set_protection_enabled() is visible on the next value() read. The host GUI controls when it refreshes/polls; the library does not own a GUI event loop and does not push toolkit-specific events.
+value() reads the current Shield state; set(bool) writes it. Setting false returns UIError::Unauthorized unless runtime disable was explicitly enabled before protect(). If an on_change callback throws after the Shield state changed, set() returns UIError::CallbackFailedAfterCommit; the state change is not rolled back. A state change made elsewhere through Shield::set_protection_enabled() is visible on the next value() read. The host GUI controls when it refreshes/polls; the library does not own a GUI event loop and does not push toolkit-specific events.
 
-Only the protection_enabled property is built in for v0.3.1. Custom settings and controls can use ordinary callbacks to call the host application's own configuration code.
+Only the protection_enabled property is built in for v0.3.2. Custom settings and controls can use ordinary callbacks to call the host application's own configuration code.
 
 ## 5. Read data for dashboards
 
@@ -123,7 +125,9 @@ Check the result and use message() when presenting an error.
 - The host connects native widget events to ButtonBinding::click() and ToggleBinding::set().
 - The host refreshes widget state by reading ToggleBinding::value(), UIBridge::statistics(), and UIBridge::logging_status().
 - The Shield must outlive all bindings and callback invocations. Stop and join worker threads before destroying the Shield.
+- Runtime disable is denied by default. Applications must explicitly call allow_runtime_disable() before protect() to opt in.
 - The bridge does not provide user authentication or authorization. Do not expose administrative bindings to untrusted users or remote clients without a host access-control layer.
+- Each binding snapshots its handler list before invocation and serializes invocations for that binding. Captured host objects still require their own lifetime and synchronization discipline.
 - Built-in disable protection intentionally bypasses request checks. Place it behind a trusted administrative control.
 
 The UI Bridge is additive. Existing Shield, AIP, logging, and request-admission APIs remain available and do not require GUI dependencies.
