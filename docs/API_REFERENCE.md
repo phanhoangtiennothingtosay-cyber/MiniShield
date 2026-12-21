@@ -1,6 +1,6 @@
 # MiniShield API Reference
 
-**Version:** v0.3.1  
+**Version:** v0.3.2  
 **Language:** C++20  
 **Distribution:** Header-only, zero third-party dependencies
 
@@ -72,7 +72,7 @@ Configures a per-client token bucket.
 - `capacity`: maximum number of tokens held by one client's bucket; also the maximum burst allowance.
 - `refill_per_second`: number of tokens replenished per second.
 - Each call to `Shield::allow()` or `Shield::admit()` consumes exactly one token.
-- A request is rate-limited when its client's bucket does not have one token available.
+- A request is rate-limited when its client's bucket does not have one token available. Hard limits are 16,384 clients, 1,024 bytes per key, and 1,000,000 for capacity/refill values.
 
 Example:
 
@@ -82,15 +82,15 @@ shield.rate_limit(30.0, 10.0);
 
 This permits a burst of up to 30 requests for a new client, then replenishes at 10 requests per second. It is a token-bucket policy, not a strict fixed-window counter.
 
-Both values must be finite and greater than zero. If the underlying `RateLimitConfig` contains any invalid rate-limiter setting, the current implementation normalizes the entire rate-limit configuration back to its defaults.
+Both values must be finite, greater than zero, and no greater than 1,000,000. Invalid rate-limit configuration makes `protect()` fail closed; direct `RateLimiter` and `TokenBucket` construction throws `std::invalid_argument`.
 
 ### `max_clients(std::size_t count)`
 
 Sets the maximum number of client keys tracked simultaneously.
 
 - Default: `4096`.
-- A value of zero is invalid in the underlying rate-limiter configuration and causes that configuration to fall back to defaults.
-- When the table is full, MiniShield removes expired clients; if it is still full, a new client is rejected.
+- A value of zero or greater than 16,384 is invalid and causes `protect()` to fail.
+- When the table is full, expired clients are scanned at most once per second; if it is still full, a new client is rejected with `RateLimitResult::ClientCapacityReached`.
 - Existing tracked clients can continue to be evaluated.
 
 Example:
@@ -135,6 +135,10 @@ Sets the maximum accepted request-target length, measured in bytes.
 shield.max_target(4096);
 ```
 
+### `allow_runtime_disable(bool allow = true)`
+
+Must be configured before `protect()`. Runtime disable is denied by default. Call this only when a trusted host administrative path authenticates and authorizes every caller who can reach the disable control.
+
 ### `protect()`
 
 Finalizes the configuration and constructs the internal rate limiter and optional logger.
@@ -145,7 +149,7 @@ if (!shield.protect()) {
 }
 ```
 
-In v0.2.0, `protect()` returns `true` after initialization and is idempotent: calling it again on an already initialized object returns `true`. Allocation or logger-construction exceptions may still propagate. Call it during startup, before concurrent request processing.
+`protect()` returns false if configuration is invalid, exceeds hard limits, or any component cannot be initialized. Initialization is transactional: limiter, request guard and optional logger become visible only after all have been constructed. Calling it again after successful initialization returns true. Call it during startup, before concurrent request processing.
 
 ### `log_to(std::string path, std::size_t max_file_bytes = 8U * 1024U * 1024U)`
 
@@ -153,7 +157,8 @@ Enables hybrid logging.
 
 - `path`: destination log file.
 - `max_file_bytes`: maximum size of the active log file before rotation; default is 8 MiB.
-- The parent directory must already exist.
+- The parent directory must already exist and must not be writable by untrusted users.
+- A direct symlink at the active log-file path is rejected. This check cannot eliminate parent-directory replacement races or cross-process/path-alias races.
 - Logging is opt-in; without this call no event log is created.
 - A size limit of zero makes the writer refuse writes.
 - A single log line larger than the configured limit is refused.
@@ -345,7 +350,7 @@ Each record is tab-separated and timestamped in UTC with one-second precision.
 2026-12-18T05:48:48Z    EVENT    192.0.2.10    SUSPICIOUS_ACTIVITY
 ```
 
-Possible event names are `REQUEST_ACCEPTED`, `RATE_LIMITED`, `INVALID_REQUEST`, and `SUSPICIOUS_ACTIVITY`.
+Possible event names include `REQUEST_ACCEPTED`, `RATE_LIMITED`, `CLIENT_CAPACITY_REACHED`, `INVALID_REQUEST`, and `SUSPICIOUS_ACTIVITY`.
 
 ### Per-IP/per-second summaries
 
@@ -355,7 +360,7 @@ Possible event names are `REQUEST_ACCEPTED`, `RATE_LIMITED`, `INVALID_REQUEST`, 
 
 A summary is written when a later event advances the timeline to another second, or when `flush_logs()` / the destructor flushes the current partial second. If no later request arrives, the last partial-second summary remains pending until flush or destruction. A flush clears the current partial bucket; later events in that same second can therefore create another partial summary with the same timestamp. Consumers wanting one full-second total should aggregate rows by client key and timestamp.
 
-Client keys are truncated to at most 128 bytes for log output, and tab/newline/carriage-return characters are replaced with underscores. Use a stable, server-validated client identity. Do not blindly trust arbitrary client-provided forwarding headers. Log files may contain IP addresses; protect their permissions and retention.
+Client keys are bounded and rendered with control/non-ASCII bytes escaped as printable hex for log output. Use a stable, server-validated client identity. Do not blindly trust arbitrary client-provided forwarding headers. Log files may contain IP addresses; protect their permissions and retention.
 
 ## 8. Defaults
 
