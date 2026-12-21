@@ -113,7 +113,9 @@ Bindings return ms::UIResult:
 - UIError::NoHandler: no callback has been registered for the button.
 - UIError::NotInitialized: a built-in management action was called before shield.protect().
 - UIError::UnboundProperty: a toggle was not bound to a supported property.
-- UIError::CallbackFailed: a user callback threw an exception.
+- UIError::CallbackFailed: a user callback threw an exception before an associated state commit.
+- UIError::CallbackFailedAfterCommit: a toggle state changed, but its callback then threw.
+- UIError::Unauthorized: runtime disable has not been explicitly enabled.
 - UIError::InvalidAction: the action value is not supported.
 
 Check the result and use message() when presenting an error.
