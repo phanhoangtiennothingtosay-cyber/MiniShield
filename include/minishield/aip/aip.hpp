@@ -81,7 +81,7 @@ public:
 
         if (invalid_configuration) {
             if (controller_ != nullptr &&
-                !controller_->block_session_confirmed()) {
+                !controller_->block_session_confirmed(config_.session_id)) {
                 return {AIPError::BlockUnconfirmed, AIPStatus::Failed};
             }
             return {AIPError::InvalidConfiguration, AIPStatus::Failed};
@@ -89,19 +89,21 @@ public:
 
         bool accepted = false;
         std::optional<AIPEnforcementReceipt> receipt;
-        try {
-            // Host code runs without the state mutex held. The operation mutex
-            // serializes activate/deactivate while status() remains re-entrant.
-            accepted = controller_->enforce_decoy_only();
-            if (accepted) receipt = controller_->enforcement_receipt();
-        } catch (...) {
-            accepted = false;
+        // Host code runs without the state mutex held. The operation mutex
+        // serializes activate/deactivate while status() remains re-entrant.
+        accepted = controller_->enforce_decoy_only(config_.session_id);
+        if (accepted) {
+            try {
+                receipt = controller_->enforcement_receipt(config_.session_id);
+            } catch (...) {
+                receipt.reset();
+            }
         }
 
-        const bool valid_receipt = accepted && receipt_is_valid(receipt) &&
-            controller_->enforcement_is_active(*receipt);
+        const bool valid_receipt = accepted && receipt_is_valid(receipt, config_.session_id) &&
+            controller_->enforcement_is_active(config_.session_id, *receipt);
         if (!valid_receipt) {
-            const bool blocked = controller_->block_session_confirmed();
+            const bool blocked = controller_->block_session_confirmed(config_.session_id);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 status_ = AIPStatus::Failed;
@@ -290,8 +292,11 @@ public:
 
 private:
     [[nodiscard]] static bool receipt_is_valid(
-        const std::optional<AIPEnforcementReceipt>& receipt) noexcept {
-        if (!receipt || receipt->policy_generation == 0 ||
+        const std::optional<AIPEnforcementReceipt>& receipt,
+        std::string_view expected_session_id) noexcept {
+        if (!receipt || receipt->session_id != expected_session_id ||
+            receipt->session_id.empty() ||
+            receipt->policy_generation == 0 ||
             receipt->covered_surfaces.empty() ||
             receipt->covered_surfaces.size() > 32) {
             return false;
