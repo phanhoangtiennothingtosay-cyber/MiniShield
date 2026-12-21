@@ -55,10 +55,6 @@ public:
         gateway_.deny_session(session_id);
     }
 
-    void block_session(std::string_view session_id) noexcept override {
-        gateway_.deny_session(session_id);
-    }
-
     bool block_session_confirmed(std::string_view session_id) noexcept override {
         block_session(session_id);
         return gateway_.session_is_blocked(session_id);
