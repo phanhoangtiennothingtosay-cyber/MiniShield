@@ -31,14 +31,15 @@ A host adapter must do the real enforcement at the Gateway/tool broker/runtime b
 ```cpp
 class GatewayController final : public ms::AIPAccessController {
 public:
-    bool enforce_decoy_only() noexcept override {
-        return gateway_.apply_decoy_only_policy();
+    bool enforce_decoy_only(std::string_view session_id) noexcept override {
+        return gateway_.apply_decoy_only_policy(session_id);
     }
 
     std::optional<ms::AIPEnforcementReceipt>
-    enforcement_receipt() const override {
+    enforcement_receipt(std::string_view session_id) const override {
         return ms::AIPEnforcementReceipt{
-            gateway_.policy_generation(),
+            std::string(session_id),
+            gateway_.policy_generation(session_id),
             {"tool-broker", "network-gateway"}
         };
     }
@@ -48,14 +49,19 @@ public:
     }
 
     bool enforcement_is_active(
+        std::string_view session_id,
         const ms::AIPEnforcementReceipt& receipt) const noexcept override {
-        return gateway_.policy_generation() == receipt.policy_generation &&
-               gateway_.decoy_policy_is_active();
+        return gateway_.policy_generation(session_id) == receipt.policy_generation &&
+               gateway_.decoy_policy_is_active(session_id);
     }
 
-    bool block_session_confirmed() noexcept override {
-        block_session();
-        return gateway_.session_is_blocked();
+    void block_session(std::string_view session_id) noexcept override {
+        gateway_.deny_session(session_id);
+    }
+
+    bool block_session_confirmed(std::string_view session_id) noexcept override {
+        block_session(session_id);
+        return gateway_.session_is_blocked(session_id);
     }
 
 private:
