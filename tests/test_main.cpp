@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -59,6 +60,24 @@ int main() {
 
     request.payload_size = 2U * 1024U * 1024U;
     CHECK(guard.inspect(request) == GuardResult::PayloadTooLarge);
+
+    Shield invalid_config_shield;
+    invalid_config_shield.max_clients(0);
+    CHECK(!invalid_config_shield.protect());
+    CHECK(!invalid_config_shield.allow("client-invalid-config"));
+    invalid_config_shield.max_clients(32);
+    CHECK(invalid_config_shield.protect());
+    CHECK(invalid_config_shield.allow("client-recovered"));
+
+    bool invalid_limiter_rejected = false;
+    try {
+        RateLimitConfig invalid_rate;
+        invalid_rate.max_clients = hard_max_tracked_clients + 1;
+        RateLimiter should_throw(invalid_rate);
+    } catch (const std::invalid_argument&) {
+        invalid_limiter_rejected = true;
+    }
+    CHECK(invalid_limiter_rejected);
 
     Shield shield;
     shield.rate_limit(30.0, 10.0)
