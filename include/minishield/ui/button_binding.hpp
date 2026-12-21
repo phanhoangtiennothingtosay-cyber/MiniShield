@@ -21,6 +21,7 @@ private:
     struct SharedState {
         mutable std::mutex mutex;
         std::vector<Handler> handlers;
+        std::recursive_mutex invoke_mutex;
     };
 
 public:
@@ -84,8 +85,10 @@ public:
             }
             if (snapshot.empty()) return {UIError::NoHandler};
 
-            // Invoke a stable snapshot without holding the state lock. A
-            // callback may safely reconfigure this binding for later clicks.
+            // Serialize invocations of the same callback object. Recursive
+            // locking allows a callback to dispatch this binding again.
+            std::lock_guard<std::recursive_mutex> invoke_lock(state_->invoke_mutex);
+            // Invoke a stable snapshot without holding the state lock.
             for (const auto& handler : snapshot) {
                 const auto result = handler();
                 if (!result) return result;
