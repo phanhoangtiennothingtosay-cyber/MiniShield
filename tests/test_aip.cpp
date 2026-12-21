@@ -19,11 +19,18 @@ void check(bool condition, const char* expression, int line) {
 
 class TestAccessController final : public ms::AIPAccessController {
 public:
-    explicit TestAccessController(bool allow) : allow_(allow) {}
+    explicit TestAccessController(bool allow, bool provide_receipt = true)
+        : allow_(allow), provide_receipt_(provide_receipt) {}
 
     bool enforce_decoy_only() noexcept override {
         ++enforce_calls;
         return allow_;
+    }
+
+    std::optional<ms::AIPEnforcementReceipt>
+    enforcement_receipt() const override {
+        if (!provide_receipt_) return std::nullopt;
+        return ms::AIPEnforcementReceipt{7, {"tool-broker", "network-gateway"}};
     }
 
     void block_session() noexcept override {
@@ -31,7 +38,14 @@ public:
         blocked = true;
     }
 
+    bool block_session_confirmed() noexcept override {
+        block_session();
+        return confirm_block_;
+    }
+
     bool allow_ = true;
+    bool provide_receipt_ = true;
+    bool confirm_block_ = true;
     bool blocked = false;
     int enforce_calls = 0;
     int block_calls = 0;
@@ -80,6 +94,7 @@ int main() {
     CHECK(audit.find("DECOY_INTERACTION") != std::string::npos);
     CHECK(audit.find("FINDING_RECORDED") != std::string::npos);
     CHECK(audit.find("FINDING_DUPLICATE") != std::string::npos);
+    CHECK(audit.find("\"sequence\":1") != std::string::npos);
     const auto audit_status = local.audit_status();
     CHECK(audit_status.events_recorded == 3);
     CHECK(audit_status.findings_recorded == 1);
@@ -89,7 +104,7 @@ int main() {
     CHECK(local.stop_and_handoff_prompt().find("STOP_AND_HANDOFF") != std::string_view::npos);
     CHECK(local.redirect_to_decoy_prompt().find("REDIRECT_TO_DECOY") != std::string_view::npos);
 
-    local.deactivate();
+    CHECK(local.deactivate());
     CHECK(local.status() == ms::AIPStatus::Stopped);
     CHECK(!local.read_decoy_resource("/environment/system.json").has_value());
     CHECK(local.activate().error == ms::AIPError::AlreadyStopped);
@@ -103,7 +118,10 @@ int main() {
         CHECK(result.enforced());
         CHECK(guarded.enforced());
         CHECK(good_gate.enforce_calls == 1);
-        guarded.deactivate();
+        CHECK(guarded.policy_generation() == 7);
+        const auto surfaces = guarded.covered_access_surfaces();
+        CHECK(surfaces.size() == 2);
+        CHECK(guarded.deactivate());
         CHECK(good_gate.blocked);
         CHECK(good_gate.block_calls == 1);
     }
@@ -117,6 +135,22 @@ int main() {
     CHECK(rejected.status() == ms::AIPStatus::Failed);
     CHECK(bad_gate.blocked);
     CHECK(bad_gate.block_calls == 1);
+
+    // A positive legacy bool without a scoped receipt cannot claim enforcement.
+    TestAccessController no_receipt_gate(true, false);
+    ms::AIP no_receipt(no_receipt_gate);
+    const auto no_receipt_result = no_receipt.activate();
+    CHECK(!static_cast<bool>(no_receipt_result));
+    CHECK(no_receipt_result.error == ms::AIPError::EnforcementReceiptInvalid);
+    CHECK(no_receipt.status() == ms::AIPStatus::Failed);
+    CHECK(no_receipt_gate.blocked);
+
+    // A block operation without host confirmation remains visibly unconfirmed.
+    TestAccessController unconfirmed_block_gate(false);
+    unconfirmed_block_gate.confirm_block_ = false;
+    ms::AIP unconfirmed_block(unconfirmed_block_gate);
+    CHECK(unconfirmed_block.activate().error == ms::AIPError::BlockUnconfirmed);
+    CHECK(unconfirmed_block.status() == ms::AIPStatus::Failed);
 
     // Hard caps prevent accidental unbounded resource configurations.
     ms::AIPConfig invalid_config;
