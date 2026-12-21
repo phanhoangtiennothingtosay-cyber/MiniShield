@@ -103,6 +103,10 @@ int main() {
     CHECK(!lru_timeline.record("gamma", 2, true, false));
     CHECK(lru_timeline.record("alpha", 3, false, false));
 
+    IpTimeline monotonic_timeline(2, 2, 3);
+    CHECK(!monotonic_timeline.record("clock-client", 10, false, false));
+    CHECK(monotonic_timeline.record("clock-client", 1, false, false));
+
     bool invalid_guard_rejected = false;
     try {
         GuardConfig invalid_guard;
