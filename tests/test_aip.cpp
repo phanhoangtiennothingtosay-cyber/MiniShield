@@ -104,7 +104,7 @@ int main() {
     CHECK(local.stop_and_handoff_prompt().find("STOP_AND_HANDOFF") != std::string_view::npos);
     CHECK(local.redirect_to_decoy_prompt().find("REDIRECT_TO_DECOY") != std::string_view::npos);
 
-    CHECK(local.deactivate());
+    CHECK(static_cast<bool>(local.deactivate()));
     CHECK(local.status() == ms::AIPStatus::Stopped);
     CHECK(!local.read_decoy_resource("/environment/system.json").has_value());
     CHECK(local.activate().error == ms::AIPError::AlreadyStopped);
@@ -121,7 +121,7 @@ int main() {
         CHECK(guarded.policy_generation() == 7);
         const auto surfaces = guarded.covered_access_surfaces();
         CHECK(surfaces.size() == 2);
-        CHECK(guarded.deactivate());
+        CHECK(static_cast<bool>(guarded.deactivate()));
         CHECK(good_gate.blocked);
         CHECK(good_gate.block_calls == 1);
     }
