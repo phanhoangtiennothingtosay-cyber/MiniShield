@@ -23,7 +23,8 @@ enum class AIPError {
     AccessGateRejected,
     AlreadyStopped,
     EnforcementReceiptInvalid,
-    BlockUnconfirmed
+    BlockUnconfirmed,
+    OperationInProgress
 };
 
 struct AIPResult {
@@ -54,6 +55,8 @@ struct AIPResult {
                 return "The access controller did not provide a valid scoped enforcement receipt";
             case AIPError::BlockUnconfirmed:
                 return "The controller did not confirm that the session is blocked";
+            case AIPError::OperationInProgress:
+                return "Another AIP lifecycle operation is already in progress";
         }
         return "Unknown AIP result";
     }
