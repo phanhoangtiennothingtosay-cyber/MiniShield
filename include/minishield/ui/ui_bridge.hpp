@@ -27,9 +27,10 @@ public:
     }
 
     [[nodiscard]] UIResult set_protection_enabled(bool enabled) const noexcept {
-        return shield_->set_protection_enabled(enabled)
-            ? UIResult{}
-            : UIResult{UIError::NotInitialized};
+        if (!shield_->initialized()) return {UIError::NotInitialized};
+        if (shield_->set_protection_enabled(enabled)) return {};
+        return enabled ? UIResult{UIError::NotInitialized}
+                       : UIResult{UIError::Unauthorized};
     }
 
     [[nodiscard]] StatisticsSnapshot statistics() const noexcept {
