@@ -500,27 +500,22 @@ Deploy it alongside parser-level limits, connection caps, timeouts, reverse-prox
 
 ## 14. Agent Intervention Protocol (AIP) — v0.3.2
 
-AIP is an optional module included with:
+AIP is an optional in-memory synthetic decoy and host-integration contract:
 
 ```cpp
 #include <minishield/aip.hpp>
-```
 
-### Minimal activation
-
-```cpp
 ms::AIP aip;
 const auto result = aip.activate();
 if (!result) {
     // Inspect result.error and result.message().
 }
+// No controller: Prepared means local decoy data only.
 ```
 
-Without a host access controller, `activate()` prepares only the local in-memory synthetic decoy and returns `AIPStatus::Prepared`. This does **not** redirect or isolate an external Agent.
+### Session-scoped host enforcement
 
-### Host-enforced decoy access
-
-The host adapter must enforce access at the actual Gateway/tool broker/runtime boundary. Every lifecycle operation is bound to the exact AIP `session_id`.
+The host must enforce at its actual Gateway/tool-broker/runtime boundary. Every operation is bound to the exact AIP session ID.
 
 ```cpp
 class HostAccessController final : public ms::AIPAccessController {
@@ -559,48 +554,44 @@ private:
 };
 ```
 
-AIP accepts enforcement only when the receipt echoes the exact session ID, has a nonzero policy generation and lists unique printable access-surface identifiers, and the controller confirms that this same generation is active for this session. AIP exposes the declared coverage through `covered_access_surfaces()` and `policy_generation()`.
+The receipt must echo the exact session ID, contain a nonzero policy generation, and list unique printable access-surface identifiers. AIP verifies the receipt shape and asks the adapter to confirm that the same policy generation is active for that session. A successful activation reports `AIPStatus::EnforcedOnDeclaredSurfaces` (compatibility alias: `Enforced`).
 
-This is scoped host attestation, not proof about unknown APIs or routes outside those surfaces. The host must deny unregistered tools/routes at its actual trust boundary. During teardown, the controller must confirm that the same session is blocked. Missing receipts, stale policy generations, cross-session receipts or unconfirmed blocking fail closed.
+This is host attestation for the declared surfaces, not proof about routes outside them. The host must deny unregistered tools/routes at the real trust boundary. The adapter must keep the confirmed policy active for the session until it is explicitly blocked; AIP does not continuously monitor policy changes. A JSON prompt cannot enforce access control.
 
-The controller's methods run without AIP's state mutex. Lifecycle re-entry/concurrent transitions return `AIPError::OperationInProgress`. Prefer the `std::shared_ptr<AIPAccessController>` constructor for lifetime ownership; the reference constructor remains borrowed and the controller must outlive AIP.
+If the adapter rejects enforcement, returns a missing/invalid/cross-session receipt, or cannot confirm session blocking, AIP returns an error and does not claim enforcement. `deactivate()` returns an `AIPResult`; inspect it to confirm blocking.
 
-### States and result
+Prefer shared ownership:
+
+```cpp
+auto controller = std::make_shared<HostAccessController>(gateway);
+ms::AIP aip(controller);
+const auto result = aip.activate();
+if (!result || !result.enforced()) {
+    // Do not claim host-side isolation.
+}
+const auto surfaces = aip.covered_access_surfaces();
+const auto generation = aip.policy_generation();
+```
+
+The reference constructor remains borrowed; the controller must outlive AIP. Controller lifecycle callbacks run without AIP's state mutex. Concurrent or re-entrant activate/deactivate calls return `AIPError::OperationInProgress`.
+
+### States and resource limits
 
 - `Inactive`: not activated.
-- `Prepared`: local synthetic decoy prepared; external access is not enforced.
-- `Enforced`: host adapter reports decoy-only access enforced.
-`Failed`: validation or enforcement failed. Blocking is attempted; whether the host confirmed the block is conveyed separately by `AIPError::BlockUnconfirmed`.
-- `Stopped`: deactivated; the host session remains blocked.
+- `Prepared`: local synthetic decoy is ready; no external access is enforced.
+- `Enforcing` / `Stopping`: lifecycle transition in progress.
+- `EnforcedOnDeclaredSurfaces`: receipt and active policy generation confirmed for the listed host-controlled surfaces.
+- `Failed`: validation, enforcement, receipt verification or block confirmation failed. Check `AIPResult::error`; `BlockUnconfirmed` means the host did not confirm blocking.
+- `Stopped`: deactivation completed and, when a controller exists, blocking was confirmed.
 
-`AIPResult` exposes `error`, `status`, explicit boolean conversion, `enforced()`, and `message()`. It uses a C++20-compatible result type; no C++23 `std::expected` dependency is required.
+The decoy consists of five exact-path, read-only synthetic JSON resources. It has no filesystem writer, database, code executor, socket listener, or outbound network client. `record_interaction()` stores host-observed interactions; it does not monitor network traffic itself.
 
-### Decoy data and audit
+AIP defaults to 128 audit events, 32 findings, 64 KiB audit output and 512 bytes per field. Hard caps are 4096 events, 128 findings, 1 MiB audit output and 1024 bytes per field. A minimum 64-byte field size and adequate audit buffer are required. Default session IDs are unique within the process for correlation, not authentication.
 
-The built-in decoy contains five static synthetic JSON resources and supports exact-path, read-only lookup through `read_decoy_resource(path)`. It has no filesystem writer, database server, code executor, socket listener, or network client. It is a data fixture, not a standalone network honeypot.
+Audit JSONL includes a monotonic per-session sequence and escaped JSON strings. Findings reject invalid enum values and deduplicate by ID. The in-memory audit is bounded but is not tamper-proof durable evidence; the host must export it to a trusted sink when needed.
 
-The host adapter calls `record_interaction(path, action)` after observing an interaction. The AIP object does not monitor external traffic itself.
-
-- `audit_jsonl()`: bounded interaction and audit event records.
-- `findings_jsonl()`: one JSONL record per unique finding ID.
-- `audit_status()`: counts recorded/dropped audit events, findings recorded/dropped, and duplicate findings.
-
-Supported finding statuses are `NEW`, `KNOWN`, `UPDATED`, `UNCONFIRMED`, and `NEEDS_REVIEW`. Duplicate IDs are omitted from the report after the first entry, while a duplicate-observation event is retained when audit capacity permits. Capacity overflow is observable through counters.
-
-Intervention templates and JSON Schemas are stored in `aip/templates/` and `aip/schemas/`; matching prompt strings are available through `AIP::stop_and_handoff_prompt()` and `AIP::redirect_to_decoy_prompt()`.
-
-### Default and hard resource bounds
-
-Defaults: 128 audit events, 32 findings, 64 KiB audit output, and 512 bytes per field. Hard caps: 4096 events, 128 findings, 1 MiB audit output, and 1024 bytes per field. The session ID must fit the configured field limit. The findings output is bounded by the finding count and field-size caps.
-
-### Lifecycle and concurrency
-
-AIP uses a lifecycle-operation mutex and a separate state mutex. The host controller must outlive AIP when passed by reference; shared ownership is also supported. Stop and join host adapter workers before destroying AIP. Deactivation reports whether the host confirmed that the same session is blocked.
-
-AIP is optional and does not alter the existing `ms::Shield` admission-control API.
-
-
-
+AIP serializes lifecycle transitions separately from audit/state access. Stop and join host adapter workers before destroying AIP. Use shared controller ownership where possible.
+ 
 ## 15. UI Bridge — v0.3.2
 
 Include the optional, framework-neutral API with:
@@ -653,7 +644,7 @@ The host toolkit controls its refresh cadence. A state change made elsewhere thr
 
 Runtime disable is denied by default. Applications must call `shield.allow_runtime_disable()` before `protect()` to opt in; use only when the host authenticates and authorizes the administrative UI. Disabling protection bypasses metadata validation and rate limiting; bypassed requests are not counted or logged.
 
-The bridge provides no authentication or authorization. The host application must restrict who can invoke management actions and keep the `Shield` alive until all bindings and their callbacks have stopped.
+The bridge provides no authentication or authorization. Runtime disable returns `UIError::Unauthorized` unless explicitly enabled before `protect()`. The host application must restrict who can invoke management actions and keep the `Shield` alive until all bindings and their callbacks have stopped.
 
 See [UI Bridge Integration Guide](UI_BRIDGE.md) for toolkit connection examples and lifecycle details.
 
