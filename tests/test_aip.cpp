@@ -1,6 +1,8 @@
 #include <minishield/aip.hpp>
 
 #include <cstdlib>
+#include <functional>
+#include <memory>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -24,6 +26,7 @@ public:
 
     bool enforce_decoy_only() noexcept override {
         ++enforce_calls;
+        if (on_enforce) on_enforce();
         return allow_;
     }
 
@@ -49,6 +52,7 @@ public:
     bool blocked = false;
     int enforce_calls = 0;
     int block_calls = 0;
+    std::function<void()> on_enforce;
 };
 
 } // namespace
@@ -125,6 +129,33 @@ int main() {
         CHECK(good_gate.blocked);
         CHECK(good_gate.block_calls == 1);
     }
+
+    // Host callbacks can inspect AIP state and lifecycle re-entry fails fast.
+    TestAccessController reentrant_gate(true);
+    ms::AIP reentrant(reentrant_gate);
+    ms::AIPError nested_lifecycle_error = ms::AIPError::None;
+    reentrant_gate.on_enforce = [&] {
+        CHECK(reentrant.status() == ms::AIPStatus::Enforcing);
+        nested_lifecycle_error = reentrant.deactivate().error;
+    };
+    CHECK(static_cast<bool>(reentrant.activate()));
+    CHECK(nested_lifecycle_error == ms::AIPError::OperationInProgress);
+    CHECK(static_cast<bool>(reentrant.deactivate()));
+
+    // Shared ownership keeps the controller alive through AIP teardown.
+    auto shared_gate = std::make_shared<TestAccessController>(true);
+    ms::AIP owned_controller(shared_gate);
+    shared_gate.reset();
+    CHECK(owned_controller.activate().enforced());
+    CHECK(static_cast<bool>(owned_controller.deactivate()));
+
+    bool null_controller_rejected = false;
+    try {
+        ms::AIP invalid_controller(std::shared_ptr<ms::AIPAccessController>{});
+    } catch (const std::invalid_argument&) {
+        null_controller_rejected = true;
+    }
+    CHECK(null_controller_rejected);
 
     // A rejected adapter fails closed and cannot claim enforcement.
     TestAccessController bad_gate(false);
