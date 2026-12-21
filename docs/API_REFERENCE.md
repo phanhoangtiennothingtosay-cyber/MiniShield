@@ -540,7 +540,7 @@ private:
 };
 ```
 
-The adapter is implemented by the host. It returns an `AIPEnforcementReceipt` with a nonzero policy generation and identifiers for the access surfaces it controls. AIP then calls `enforcement_is_active(receipt)` before reporting `AIPStatus::EnforcedOnDeclaredSurfaces` (compatibility alias: `Enforced`). This is a host attestation scoped to those surfaces, not independent proof of unknown routes. The host must block unregistered paths at its actual Gateway/runtime/OS boundary. During teardown, `block_session_confirmed()` must confirm that the session is blocked; a false result is surfaced as `BlockUnconfirmed`. A JSON prompt cannot enforce access control.
+The adapter is implemented by the host. It returns an `AIPEnforcementReceipt` with a nonzero policy generation and identifiers for the access surfaces it controls. AIP then calls `enforcement_is_active(receipt)` before reporting `AIPStatus::EnforcedOnDeclaredSurfaces` (compatibility alias: `Enforced`). This is a host attestation scoped to those surfaces, not independent proof of unknown routes. The host must block unregistered paths at its actual Gateway/runtime/OS boundary. During teardown, `block_session_confirmed(session_id)` must confirm that the session is blocked; a false result is surfaced as `BlockUnconfirmed`. A JSON prompt cannot enforce access control.
 
 ### States and result
 
