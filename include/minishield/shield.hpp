@@ -95,6 +95,12 @@ public:
         // Transactional initialization: nothing becomes visible until every
         // component, including optional logging, has been constructed.
         try {
+            if ((!log_path_.empty() && log_max_file_bytes_ == 0) ||
+                config_.request_guard.max_payload_size > hard_max_payload_size ||
+                config_.request_guard.max_header_count > hard_max_header_count ||
+                config_.request_guard.max_target_length > hard_max_target_length) {
+                return false;
+            }
             auto limiter = std::make_unique<RateLimiter>(config_.rate_limit);
             RequestGuard guard(config_.request_guard);
             std::unique_ptr<EventLogger> logger;
