@@ -20,6 +20,7 @@ private:
         mutable std::mutex mutex;
         bool bound = false;
         std::function<void(bool)> on_change;
+        std::recursive_mutex callback_mutex;
     };
 
 public:
@@ -80,6 +81,7 @@ public:
                              : UIResult{UIError::Unauthorized};
             }
 
+            std::lock_guard<std::recursive_mutex> callback_lock(state_->callback_mutex);
             try {
                 if (callback) callback(value);
             } catch (...) {
