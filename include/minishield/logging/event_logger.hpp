@@ -55,7 +55,12 @@ public:
             return;
         }
 
-        write_timeline(timeline_.take_completed(epoch));
+        // Completing prior-second buckets only requires one full timeline
+        // scan when the event time advances to a new second, not per request.
+        if (epoch > last_timeline_epoch_) {
+            write_timeline(timeline_.take_completed(epoch));
+            last_timeline_epoch_ = epoch;
+        }
         const bool accepted = event == LogEvent::RequestAccepted;
         const bool invalid = event == LogEvent::InvalidRequest;
         const bool newly_suspicious = timeline_.record(key, epoch, accepted, invalid);
@@ -139,6 +144,7 @@ private:
     IpTimeline timeline_;
     mutable std::mutex mutex_;
     std::int64_t last_epoch_second_ = std::numeric_limits<std::int64_t>::min();
+    std::int64_t last_timeline_epoch_ = std::numeric_limits<std::int64_t>::min();
 };
 
 } // namespace minishield
