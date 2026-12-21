@@ -21,6 +21,7 @@ namespace minishield {
 enum class LogEvent {
     RequestAccepted,
     RateLimited,
+    ClientCapacityReached,
     InvalidRequest,
     SuspiciousActivity
 };
@@ -45,6 +46,14 @@ public:
             std::chrono::seconds{epoch}};
         const std::string stamp = timestamp(event_time);
         const std::string key = sanitize(client_key);
+
+        if (event == LogEvent::ClientCapacityReached) {
+            // Do not allocate per-key timeline entries for churn rejected by
+            // the global client cap.
+            (void)writer_.write_line(
+                stamp + "\tEVENT\tGLOBAL\tCLIENT_CAPACITY_REACHED");
+            return;
+        }
 
         write_timeline(timeline_.take_completed(epoch));
         const bool accepted = event == LogEvent::RequestAccepted;
@@ -84,13 +93,21 @@ private:
     }
 
     static std::string sanitize(std::string_view value) {
+        constexpr char hex[] = "0123456789ABCDEF";
+        constexpr std::size_t max_input = hard_max_client_key_length;
+        const auto bounded = value.substr(0, max_input);
         std::string result;
-        result.reserve(value.size() < 128 ? value.size() : 128);
-        for (char raw : value.substr(0, 128)) {
-            const auto ch = static_cast<unsigned char>(raw);
-            if (ch == '\t' || ch == '\n' || ch == '\r') result.push_back('_');
-            else result.push_back(raw);
+        result.reserve(bounded.size() * 4U + 16U);
+        for (const unsigned char ch : bounded) {
+            if (ch >= 0x20U && ch <= 0x7EU && ch != '\\') {
+                result.push_back(static_cast<char>(ch));
+            } else {
+                result += "\\x";
+                result.push_back(hex[(ch >> 4U) & 0x0FU]);
+                result.push_back(hex[ch & 0x0FU]);
+            }
         }
+        if (value.size() > max_input) result += "...TRUNCATED";
         return result;
     }
 
@@ -98,6 +115,7 @@ private:
         switch (event) {
             case LogEvent::RequestAccepted: return "REQUEST_ACCEPTED";
             case LogEvent::RateLimited: return "RATE_LIMITED";
+            case LogEvent::ClientCapacityReached: return "CLIENT_CAPACITY_REACHED";
             case LogEvent::InvalidRequest: return "INVALID_REQUEST";
             case LogEvent::SuspiciousActivity: return "SUSPICIOUS_ACTIVITY";
         }
