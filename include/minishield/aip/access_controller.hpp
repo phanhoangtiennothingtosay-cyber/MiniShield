@@ -3,14 +3,15 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace minishield {
 
-// A receipt is an adapter's attestation about the access surfaces it actually
-// controls. It is deliberately scoped; it is NOT proof of routes outside the
-// host integration or a universal isolation guarantee.
+// Host attestation scoped to exactly one AIP session and a set of declared
+// access surfaces. This is not proof about routes outside the host boundary.
 struct AIPEnforcementReceipt {
+    std::string session_id;
     std::uint64_t policy_generation = 0;
     std::vector<std::string> covered_surfaces;
 };
@@ -19,32 +20,29 @@ class AIPAccessController {
 public:
     virtual ~AIPAccessController() = default;
 
-    // Must atomically install a policy that denies the original target and
-    // routes this session only to the isolated decoy on controlled surfaces.
-    [[nodiscard]] virtual bool enforce_decoy_only() noexcept = 0;
-
-    // Returning no receipt is fail-closed. Implementations must enumerate all
-    // access surfaces covered by this adapter and return a nonzero generation.
-    [[nodiscard]] virtual std::optional<AIPEnforcementReceipt>
-    enforcement_receipt() const {
-        return std::nullopt;
-    }
-
-    // Re-check that this exact policy generation remains active immediately
-    // before AIP reports enforcement. The host must bind this check to the
-    // current session and controller's actual enforcement point.
+    // All operations are explicitly session-scoped. The host must install the
+    // decoy-only policy for this exact session and deny its original target.
     [[nodiscard]] virtual bool
-    enforcement_is_active(const AIPEnforcementReceipt&) const noexcept {
-        return false;
-    }
+    enforce_decoy_only(std::string_view session_id) noexcept = 0;
 
-    // Legacy blocking hook. It must never restore the original target.
-    virtual void block_session() noexcept = 0;
+    [[nodiscard]] virtual std::optional<AIPEnforcementReceipt>
+    enforcement_receipt(std::string_view session_id) const = 0;
 
-    // New confirmation hook. Legacy adapters still block, but cannot claim
-    // confirmation until they override this method and attest success.
-    [[nodiscard]] virtual bool block_session_confirmed() noexcept {
-        block_session();
+    // Re-check that the exact receipt still describes the active policy for
+    // this session immediately before AIP reports enforcement.
+    [[nodiscard]] virtual bool enforcement_is_active(
+        std::string_view session_id,
+        const AIPEnforcementReceipt& receipt) const noexcept = 0;
+
+    // Blocking must be scoped to the same session and must never restore the
+    // original target route.
+    virtual void block_session(std::string_view session_id) noexcept = 0;
+
+    // Default implementation requests blocking but refuses to claim it was
+    // confirmed. Adapters must override and verify the blocked state.
+    [[nodiscard]] virtual bool
+    block_session_confirmed(std::string_view session_id) noexcept {
+        block_session(session_id);
         return false;
     }
 };
