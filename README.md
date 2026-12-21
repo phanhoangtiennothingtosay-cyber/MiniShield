@@ -137,6 +137,15 @@ CMake first runs a small multi-threaded TSan runtime probe. If the sanitizer run
 
 Tests cover concurrent request logging and UI callback dispatch, bounded client churn and timeline eviction, request/configuration hard limits, escaped log keys, direct symlink rejection, AIP enforcement receipts and block confirmation, and callback failure after committed state changes.
 
+## v0.3.2 Security hardening
+
+- Shield initialization is transactional; invalid configurations fail closed.
+- Runtime disable is denied by default. Explicitly opt in before `protect()` with `allow_runtime_disable()` only for a trusted administrative path.
+- Client and timeline resources have hard bounds. Client-capacity pressure is represented separately from ordinary token-bucket exhaustion.
+- AIP enforcement requires a scoped receipt and a host-side confirmation that the exact policy generation remains active. It covers only declared surfaces, not unknown paths or external routes.
+- AIP shutdown reports whether the host confirmed blocking. The shared-controller constructor is available for safe lifetime ownership.
+- UI bindings use handler snapshots and serialized callback invocation. A toggle callback failure after commit is reported distinctly.
+
 ## Integration notes
 
 - Configure the Shield and call protect() before starting worker threads.
