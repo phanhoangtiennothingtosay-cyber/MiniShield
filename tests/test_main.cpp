@@ -7,6 +7,7 @@
 #include <iostream>
 #include <string>
 #include <stdexcept>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -78,6 +79,15 @@ int main() {
         invalid_limiter_rejected = true;
     }
     CHECK(invalid_limiter_rejected);
+
+    bool invalid_bucket_rejected = false;
+    try {
+        TokenBucket invalid_bucket(
+            std::numeric_limits<double>::infinity(), 1.0);
+    } catch (const std::invalid_argument&) {
+        invalid_bucket_rejected = true;
+    }
+    CHECK(invalid_bucket_rejected);
 
     RateLimitConfig single_client_config;
     single_client_config.max_clients = 1;
