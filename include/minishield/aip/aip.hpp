@@ -150,7 +150,7 @@ public:
             status_ = AIPStatus::Stopping;
         }
 
-        const bool blocked = !should_block || controller_->block_session_confirmed();
+        const bool blocked = !should_block || controller_->block_session_confirmed(config_.session_id);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             policy_generation_ = 0;
