@@ -209,7 +209,7 @@ int main() {
         Shield escaped;
         escaped.log_to(escaped_log_path);
         CHECK(escaped.protect());
-        const std::string hostile_key{"bad\\t\\x1B\\n", 6};
+        const std::string hostile_key{"bad\t\x1B\n", 6};
         CHECK(escaped.allow(hostile_key));
         escaped.flush_logs();
     }
