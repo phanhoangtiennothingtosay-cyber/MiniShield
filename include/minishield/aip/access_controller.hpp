@@ -30,6 +30,14 @@ public:
         return std::nullopt;
     }
 
+    // Re-check that this exact policy generation remains active immediately
+    // before AIP reports enforcement. The host must bind this check to the
+    // current session and controller's actual enforcement point.
+    [[nodiscard]] virtual bool
+    enforcement_is_active(const AIPEnforcementReceipt&) const noexcept {
+        return false;
+    }
+
     // Legacy blocking hook. It must never restore the original target.
     virtual void block_session() noexcept = 0;
 
