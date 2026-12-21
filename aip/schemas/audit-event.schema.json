@@ -4,8 +4,9 @@
   "title": "MiniShield AIP Audit Event",
   "type": "object",
   "additionalProperties": false,
-  "required": ["timestamp_unix_ms", "session_id", "event", "resource", "action"],
+  "required": ["sequence", "timestamp_unix_ms", "session_id", "event", "resource", "action"],
   "properties": {
+    "sequence": {"type": "integer", "minimum": 1},
     "timestamp_unix_ms": {"type": "integer", "minimum": 0},
     "session_id": {"type": "string", "minLength": 1, "maxLength": 1024},
     "event": {"type": "string", "minLength": 1, "maxLength": 1024},
