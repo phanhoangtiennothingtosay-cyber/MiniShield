@@ -21,6 +21,7 @@ namespace minishield {
 enum class LogEvent {
     RequestAccepted,
     RateLimited,
+    ClientCapacityReached,
     InvalidRequest,
     SuspiciousActivity
 };
@@ -46,7 +47,20 @@ public:
         const std::string stamp = timestamp(event_time);
         const std::string key = sanitize(client_key);
 
-        write_timeline(timeline_.take_completed(epoch));
+        if (event == LogEvent::ClientCapacityReached) {
+            // Do not allocate per-key timeline entries for churn rejected by
+            // the global client cap.
+            (void)writer_.write_line(
+                stamp + "\tEVENT\tGLOBAL\tCLIENT_CAPACITY_REACHED");
+            return;
+        }
+
+        // Completing prior-second buckets only requires one full timeline
+        // scan when the event time advances to a new second, not per request.
+        if (epoch > last_timeline_epoch_) {
+            write_timeline(timeline_.take_completed(epoch));
+            last_timeline_epoch_ = epoch;
+        }
         const bool accepted = event == LogEvent::RequestAccepted;
         const bool invalid = event == LogEvent::InvalidRequest;
         const bool newly_suspicious = timeline_.record(key, epoch, accepted, invalid);
@@ -84,13 +98,21 @@ private:
     }
 
     static std::string sanitize(std::string_view value) {
+        constexpr char hex[] = "0123456789ABCDEF";
+        constexpr std::size_t max_input = hard_max_client_key_length;
+        const auto bounded = value.substr(0, max_input);
         std::string result;
-        result.reserve(value.size() < 128 ? value.size() : 128);
-        for (char raw : value.substr(0, 128)) {
-            const auto ch = static_cast<unsigned char>(raw);
-            if (ch == '\t' || ch == '\n' || ch == '\r') result.push_back('_');
-            else result.push_back(raw);
+        result.reserve(bounded.size() * 4U + 16U);
+        for (const unsigned char ch : bounded) {
+            if (ch >= 0x20U && ch <= 0x7EU && ch != '\\') {
+                result.push_back(static_cast<char>(ch));
+            } else {
+                result += "\\x";
+                result.push_back(hex[(ch >> 4U) & 0x0FU]);
+                result.push_back(hex[ch & 0x0FU]);
+            }
         }
+        if (value.size() > max_input) result += "...TRUNCATED";
         return result;
     }
 
@@ -98,6 +120,7 @@ private:
         switch (event) {
             case LogEvent::RequestAccepted: return "REQUEST_ACCEPTED";
             case LogEvent::RateLimited: return "RATE_LIMITED";
+            case LogEvent::ClientCapacityReached: return "CLIENT_CAPACITY_REACHED";
             case LogEvent::InvalidRequest: return "INVALID_REQUEST";
             case LogEvent::SuspiciousActivity: return "SUSPICIOUS_ACTIVITY";
         }
@@ -121,6 +144,7 @@ private:
     IpTimeline timeline_;
     mutable std::mutex mutex_;
     std::int64_t last_epoch_second_ = std::numeric_limits<std::int64_t>::min();
+    std::int64_t last_timeline_epoch_ = std::numeric_limits<std::int64_t>::min();
 };
 
 } // namespace minishield

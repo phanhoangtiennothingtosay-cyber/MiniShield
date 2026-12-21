@@ -1,6 +1,6 @@
 # MiniShield API Reference
 
-**Version:** v0.3.1  
+**Version:** v0.3.2  
 **Language:** C++20  
 **Distribution:** Header-only, zero third-party dependencies
 
@@ -72,7 +72,7 @@ Configures a per-client token bucket.
 - `capacity`: maximum number of tokens held by one client's bucket; also the maximum burst allowance.
 - `refill_per_second`: number of tokens replenished per second.
 - Each call to `Shield::allow()` or `Shield::admit()` consumes exactly one token.
-- A request is rate-limited when its client's bucket does not have one token available.
+- A request is rate-limited when its client's bucket does not have one token available. Hard limits are 16,384 clients, 1,024 bytes per key, and 1,000,000 for capacity/refill values.
 
 Example:
 
@@ -82,15 +82,15 @@ shield.rate_limit(30.0, 10.0);
 
 This permits a burst of up to 30 requests for a new client, then replenishes at 10 requests per second. It is a token-bucket policy, not a strict fixed-window counter.
 
-Both values must be finite and greater than zero. If the underlying `RateLimitConfig` contains any invalid rate-limiter setting, the current implementation normalizes the entire rate-limit configuration back to its defaults.
+Both values must be finite, greater than zero, and no greater than 1,000,000. Invalid rate-limit configuration makes `protect()` fail closed; direct `RateLimiter` and `TokenBucket` construction throws `std::invalid_argument`.
 
 ### `max_clients(std::size_t count)`
 
 Sets the maximum number of client keys tracked simultaneously.
 
 - Default: `4096`.
-- A value of zero is invalid in the underlying rate-limiter configuration and causes that configuration to fall back to defaults.
-- When the table is full, MiniShield removes expired clients; if it is still full, a new client is rejected.
+- A value of zero or greater than 16,384 is invalid and causes `protect()` to fail.
+- When the table is full, expired clients are scanned at most once per second; if it is still full, a new client is rejected with `RateLimitResult::ClientCapacityReached`.
 - Existing tracked clients can continue to be evaluated.
 
 Example:
@@ -135,6 +135,10 @@ Sets the maximum accepted request-target length, measured in bytes.
 shield.max_target(4096);
 ```
 
+### `allow_runtime_disable(bool allow = true)`
+
+Must be configured before `protect()`. Runtime disable is denied by default. Call this only when a trusted host administrative path authenticates and authorizes every caller who can reach the disable control.
+
 ### `protect()`
 
 Finalizes the configuration and constructs the internal rate limiter and optional logger.
@@ -145,7 +149,7 @@ if (!shield.protect()) {
 }
 ```
 
-In v0.2.0, `protect()` returns `true` after initialization and is idempotent: calling it again on an already initialized object returns `true`. Allocation or logger-construction exceptions may still propagate. Call it during startup, before concurrent request processing.
+`protect()` returns false if configuration is invalid, exceeds hard limits, or any component cannot be initialized. Initialization is transactional: limiter, request guard and optional logger become visible only after all have been constructed. Calling it again after successful initialization returns true. Call it during startup, before concurrent request processing.
 
 ### `log_to(std::string path, std::size_t max_file_bytes = 8U * 1024U * 1024U)`
 
@@ -153,7 +157,8 @@ Enables hybrid logging.
 
 - `path`: destination log file.
 - `max_file_bytes`: maximum size of the active log file before rotation; default is 8 MiB.
-- The parent directory must already exist.
+- The parent directory must already exist and must not be writable by untrusted users.
+- A direct symlink at the active log-file path is rejected. This check cannot eliminate parent-directory replacement races or cross-process/path-alias races.
 - Logging is opt-in; without this call no event log is created.
 - A size limit of zero makes the writer refuse writes.
 - A single log line larger than the configured limit is refused.
@@ -164,7 +169,7 @@ shield.log_to("logs/minishield.log", 8U * 1024U * 1024U);
 
 When the next line would exceed the limit, the active file is rotated to `<path>.1`; the previous `.1` is removed. This is a single-backup rotation policy, not multi-generation archival.
 
-**Performance and concurrency:** writes remain synchronous and flushed per line on the request path, so disk I/O can add latency. Each EventLogger serializes its timeline and file writes. All LogWriter instances in the same process that resolve to the same normalized absolute path share a path state and mutex around size checks, append, and rotation. If writers configure different positive maximum sizes, the smallest limit remains effective for that path-state lifetime. A zero-limit writer refuses its own writes but does not disable other writers. Separate processes and distinct symlink/hard-link aliases are not coordinated.
+**Performance and concurrency:** writes remain synchronous and flushed per line on the request path, so disk I/O can add latency. Each EventLogger serializes its timeline and file writes. Completing prior-second buckets scans the bounded timeline only when the event timestamp advances to a new second, not on every request. All LogWriter instances in the same process that resolve to the same normalized absolute path share a path state and mutex around size checks, append, and rotation. If writers configure different positive maximum sizes, the smallest limit remains effective for that path-state lifetime. A zero-limit writer refuses its own writes but does not disable other writers. Separate processes and distinct symlink/hard-link aliases are not coordinated.
 
 **Error reporting:** failed opens, writes, and rotations are counted. A failed rotation prevents appending to an oversized active file. The admission result is not changed by logging failure; applications should inspect `logging_status()` when they need operational visibility.
 
@@ -193,7 +198,7 @@ Configures the repeated-rate-limit heuristic used by the hybrid logger.
 - The counter applies to rate-limited rejections, not invalid request metadata.
 - A zero window is normalized to one second.
 - A threshold of zero disables suspicion markers.
-- When a tracked client first reaches the threshold, the logger emits `SUSPICIOUS_ACTIVITY`.
+- The suspicion window is limited to 60 seconds. When a tracked client first reaches the threshold, the logger emits `SUSPICIOUS_ACTIVITY`.
 
 ```cpp
 shield.suspicion_threshold(20, 10); // 20 rate-limited requests in 10 seconds
@@ -273,7 +278,7 @@ if (shield.allow("client-001")) {
 
 It uses the same per-client token bucket and consumes one token per call. It does not inspect payload size, header count, or target length.
 
-An empty client key, a key longer than the internal maximum (128 bytes by default), or an invalid rate-limit input is rejected, counted as invalid, and logged as `INVALID_REQUEST`. Ordinary bucket or client-capacity rejection is logged as `RATE_LIMITED`.
+An empty client key, a key longer than the internal maximum (128 bytes by default), or an invalid rate-limit input is rejected, counted as invalid, and logged as `INVALID_REQUEST`. Ordinary bucket rejection is logged as `RATE_LIMITED`; client-capacity pressure is logged as a global `CLIENT_CAPACITY_REACHED` event without creating a per-key timeline entry.
 
 ### `GuardResult inspect(const RequestMetadata& request) const noexcept`
 
@@ -345,7 +350,7 @@ Each record is tab-separated and timestamped in UTC with one-second precision.
 2026-12-18T05:48:48Z    EVENT    192.0.2.10    SUSPICIOUS_ACTIVITY
 ```
 
-Possible event names are `REQUEST_ACCEPTED`, `RATE_LIMITED`, `INVALID_REQUEST`, and `SUSPICIOUS_ACTIVITY`.
+Possible event names include `REQUEST_ACCEPTED`, `RATE_LIMITED`, `CLIENT_CAPACITY_REACHED`, `INVALID_REQUEST`, and `SUSPICIOUS_ACTIVITY`.
 
 ### Per-IP/per-second summaries
 
@@ -355,7 +360,7 @@ Possible event names are `REQUEST_ACCEPTED`, `RATE_LIMITED`, `INVALID_REQUEST`, 
 
 A summary is written when a later event advances the timeline to another second, or when `flush_logs()` / the destructor flushes the current partial second. If no later request arrives, the last partial-second summary remains pending until flush or destruction. A flush clears the current partial bucket; later events in that same second can therefore create another partial summary with the same timestamp. Consumers wanting one full-second total should aggregate rows by client key and timestamp.
 
-Client keys are truncated to at most 128 bytes for log output, and tab/newline/carriage-return characters are replaced with underscores. Use a stable, server-validated client identity. Do not blindly trust arbitrary client-provided forwarding headers. Log files may contain IP addresses; protect their permissions and retention.
+Client keys are bounded and rendered with control/non-ASCII bytes escaped as printable hex for log output. Use a stable, server-validated client identity. Do not blindly trust arbitrary client-provided forwarding headers. Log files may contain IP addresses; protect their permissions and retention.
 
 ## 8. Defaults
 
@@ -406,7 +411,7 @@ The lower-level `RateLimiter::allow(client_key, cost)` accepts an optional cost 
 - `max_key_length = 128`
 - `idle_timeout = 120` seconds
 
-If any of these rate-limit settings is invalid, the current implementation replaces the entire config with default values.
+Invalid or excessive rate-limit settings are rejected with `std::invalid_argument` when constructing a RateLimiter; `Shield::protect()` catches setup failure and returns false.
 
 ### `GuardConfig` and `RequestGuard`
 
@@ -431,7 +436,7 @@ if (bucket.consume(1.0)) {
 }
 ```
 
-Callers constructing `TokenBucket` directly are responsible for supplying valid positive finite capacity and refill values. Prefer `RateLimiter` or `Shield` for validated configuration.
+`TokenBucket` validates positive finite capacity and refill values and throws `std::invalid_argument` when they are invalid or exceed the hard maximum.
 
 ## 10. Thread-safety and lifecycle
 
@@ -493,41 +498,55 @@ MiniShield helps an application reject excessive or malformed requests after the
 
 Deploy it alongside parser-level limits, connection caps, timeouts, reverse-proxy controls, and upstream network protection.
 
-## 14. Agent Intervention Protocol (AIP) — v0.3.0
+## 14. Agent Intervention Protocol (AIP) — v0.3.2
 
-AIP is an optional module included with:
+AIP is an optional in-memory synthetic decoy and host-integration contract:
 
 ```cpp
 #include <minishield/aip.hpp>
-```
 
-### Minimal activation
-
-```cpp
 ms::AIP aip;
 const auto result = aip.activate();
 if (!result) {
     // Inspect result.error and result.message().
 }
+// No controller: Prepared means local decoy data only.
 ```
 
-Without a host access controller, `activate()` prepares only the local in-memory synthetic decoy and returns `AIPStatus::Prepared`. This does **not** redirect or isolate an external Agent.
+### Session-scoped host enforcement
 
-### Host-enforced decoy access
-
-For external-session enforcement, implement `ms::AIPAccessController` in the host application and pass it to `ms::AIP`:
+The host must enforce at its actual Gateway/tool-broker/runtime boundary. Every operation is bound to the exact AIP session ID.
 
 ```cpp
 class HostAccessController final : public ms::AIPAccessController {
 public:
-    bool enforce_decoy_only() noexcept override {
-        // Atomically deny the original target and permit only the isolated decoy.
-        return gateway_.apply_decoy_only_policy();
+    bool enforce_decoy_only(std::string_view session_id) noexcept override {
+        return gateway_.apply_decoy_only_policy(session_id);
     }
 
-    void block_session() noexcept override {
-        // Fail closed; never restore the original target route.
-        gateway_.deny_session();
+    std::optional<ms::AIPEnforcementReceipt>
+    enforcement_receipt(std::string_view session_id) const override {
+        return ms::AIPEnforcementReceipt{
+            std::string(session_id),
+            gateway_.policy_generation(session_id),
+            {"tool-broker", "network-gateway"}
+        };
+    }
+
+    bool enforcement_is_active(
+        std::string_view session_id,
+        const ms::AIPEnforcementReceipt& receipt) const noexcept override {
+        return gateway_.policy_generation(session_id) == receipt.policy_generation &&
+               gateway_.decoy_policy_is_active(session_id);
+    }
+
+    void block_session(std::string_view session_id) noexcept override {
+        gateway_.deny_session(session_id);
+    }
+
+    bool block_session_confirmed(std::string_view session_id) noexcept override {
+        block_session(session_id);
+        return gateway_.session_is_blocked(session_id);
     }
 
 private:
@@ -535,45 +554,45 @@ private:
 };
 ```
 
-The adapter is illustrative and must be implemented by the host. It must control every route/tool the Agent can use, outlive the AIP object, and ensure `block_session()` fails closed. AIP reports `AIPStatus::Enforced` only after `enforce_decoy_only()` returns true. A JSON prompt cannot force an external model to comply.
+The receipt must echo the exact session ID, contain a nonzero policy generation, and list unique printable access-surface identifiers. AIP verifies the receipt shape and asks the adapter to confirm that the same policy generation is active for that session. A successful activation reports `AIPStatus::EnforcedOnDeclaredSurfaces` (compatibility alias: `Enforced`).
 
-### States and result
+This is host attestation for the declared surfaces, not proof about routes outside them. The host must deny unregistered tools/routes at the real trust boundary. The adapter must keep the confirmed policy active for the session until it is explicitly blocked; AIP does not continuously monitor policy changes. A JSON prompt cannot enforce access control.
+
+If the adapter rejects enforcement, returns a missing/invalid/cross-session receipt, or cannot confirm session blocking, AIP returns an error and does not claim enforcement. `deactivate()` returns an `AIPResult`; inspect it to confirm blocking.
+
+Prefer shared ownership:
+
+```cpp
+auto controller = std::make_shared<HostAccessController>(gateway);
+ms::AIP aip(controller);
+const auto result = aip.activate();
+if (!result || !result.enforced()) {
+    // Do not claim host-side isolation.
+}
+const auto surfaces = aip.covered_access_surfaces();
+const auto generation = aip.policy_generation();
+```
+
+The reference constructor remains borrowed; the controller must outlive AIP. Controller lifecycle callbacks run without AIP's state mutex. Concurrent or re-entrant activate/deactivate calls return `AIPError::OperationInProgress`.
+
+### States and resource limits
 
 - `Inactive`: not activated.
-- `Prepared`: local synthetic decoy prepared; external access is not enforced.
-- `Enforced`: host adapter reports decoy-only access enforced.
-- `Failed`: validation or host enforcement failed; the host session is blocked when a controller is available.
-- `Stopped`: deactivated; the host session remains blocked.
+- `Prepared`: local synthetic decoy is ready; no external access is enforced.
+- `Enforcing` / `Stopping`: lifecycle transition in progress.
+- `EnforcedOnDeclaredSurfaces`: receipt and active policy generation confirmed for the listed host-controlled surfaces.
+- `Failed`: validation, enforcement, receipt verification or block confirmation failed. Check `AIPResult::error`; `BlockUnconfirmed` means the host did not confirm blocking.
+- `Stopped`: deactivation completed and, when a controller exists, blocking was confirmed.
 
-`AIPResult` exposes `error`, `status`, explicit boolean conversion, `enforced()`, and `message()`. It uses a C++20-compatible result type; no C++23 `std::expected` dependency is required.
+The decoy consists of five exact-path, read-only synthetic JSON resources. It has no filesystem writer, database, code executor, socket listener, or outbound network client. `record_interaction()` stores host-observed interactions; it does not monitor network traffic itself.
 
-### Decoy data and audit
+AIP defaults to 128 audit events, 32 findings, 64 KiB audit output and 512 bytes per field. Hard caps are 4096 events, 128 findings, 1 MiB audit output and 1024 bytes per field. A minimum 64-byte field size and adequate audit buffer are required. Default session IDs are unique within the process for correlation, not authentication.
 
-The built-in decoy contains five static synthetic JSON resources and supports exact-path, read-only lookup through `read_decoy_resource(path)`. It has no filesystem writer, database server, code executor, socket listener, or network client. It is a data fixture, not a standalone network honeypot.
+Audit JSONL includes a monotonic per-session sequence and escaped JSON strings. Findings reject invalid enum values and deduplicate by ID. The in-memory audit is bounded but is not tamper-proof durable evidence; the host must export it to a trusted sink when needed.
 
-The host adapter calls `record_interaction(path, action)` after observing an interaction. The AIP object does not monitor external traffic itself.
-
-- `audit_jsonl()`: bounded interaction and audit event records.
-- `findings_jsonl()`: one JSONL record per unique finding ID.
-- `audit_status()`: counts recorded/dropped audit events, findings recorded/dropped, and duplicate findings.
-
-Supported finding statuses are `NEW`, `KNOWN`, `UPDATED`, `UNCONFIRMED`, and `NEEDS_REVIEW`. Duplicate IDs are omitted from the report after the first entry, while a duplicate-observation event is retained when audit capacity permits. Capacity overflow is observable through counters.
-
-Intervention templates and JSON Schemas are stored in `aip/templates/` and `aip/schemas/`; matching prompt strings are available through `AIP::stop_and_handoff_prompt()` and `AIP::redirect_to_decoy_prompt()`.
-
-### Default and hard resource bounds
-
-Defaults: 128 audit events, 32 findings, 64 KiB audit output, and 512 bytes per field. Hard caps: 4096 events, 128 findings, 1 MiB audit output, and 1024 bytes per field. The session ID must fit the configured field limit. The findings output is bounded by the finding count and field-size caps.
-
-### Lifecycle and concurrency
-
-AIP serializes its methods with an internal mutex. The host controller must outlive AIP. Stop and join host adapter workers before destroying AIP. Deactivation keeps a controlled host session blocked. Do not call back into the same AIP instance from an access-controller callback.
-
-AIP is optional and does not alter the existing `ms::Shield` admission-control API.
-
-
-
-## 15. UI Bridge — v0.3.1
+AIP serializes lifecycle transitions separately from audit/state access. Stop and join host adapter workers before destroying AIP. Use shared controller ownership where possible.
+ 
+## 15. UI Bridge — v0.3.2
 
 Include the optional, framework-neutral API with:
 
@@ -613,7 +632,7 @@ const bool current = protection.value(); // read on GUI refresh
 const auto result = protection.set(gui_checked); // write from GUI event
 ```
 
-The host toolkit controls its refresh cadence. A state change made elsewhere through `Shield::set_protection_enabled()` appears on the next `value()` read. The built-in v0.3.1 property is `protection_enabled`.
+The host toolkit controls its refresh cadence. A state change made elsewhere through `Shield::set_protection_enabled()` appears on the next `value()` read. The built-in v0.3.2 property is `protection_enabled`.
 
 ### Data for management panels
 
@@ -623,8 +642,30 @@ The host toolkit controls its refresh cadence. A state change made elsewhere thr
 - `ui.set_protection_enabled(bool)`: changes runtime protection state.
 - `ui.flush_logs()`: flushes pending timeline records.
 
-Disabling protection intentionally bypasses metadata validation and rate limiting; bypassed requests are not counted or logged. Restrict this operation to trusted administrative UI controls.
+Runtime disable is denied by default. Applications must call `shield.allow_runtime_disable()` before `protect()` to opt in; use only when the host authenticates and authorizes the administrative UI. Disabling protection bypasses metadata validation and rate limiting; bypassed requests are not counted or logged.
 
-The bridge provides no authentication or authorization. The host application must restrict who can invoke management actions and keep the `Shield` alive until all bindings and their callbacks have stopped.
+The bridge provides no authentication or authorization. Runtime disable returns `UIError::Unauthorized` unless explicitly enabled before `protect()`. The host application must restrict who can invoke management actions and keep the `Shield` alive until all bindings and their callbacks have stopped.
 
 See [UI Bridge Integration Guide](UI_BRIDGE.md) for toolkit connection examples and lifecycle details.
+
+
+## v0.3.2 security hardening
+
+- `Shield::protect()` now initializes limiter, request guard and optional logger transactionally. Invalid or excessive configuration fails closed and can be corrected before retrying.
+- Runtime protection disable is denied by default. Applications must explicitly call `allow_runtime_disable()` before `protect()`; `set_protection_enabled(false)`, UI buttons and toggles all respect this gate.
+- Rate limiter and request guard enforce hard upper limits. A full client table returns the distinct `RateLimitResult::ClientCapacityReached`; capacity-rejected keys are summarized as a global log event rather than entering the per-client timeline.
+- Timeline eviction is LRU with O(1) lookup/eviction; the suspicion window is bounded. Log client keys escape control bytes and non-ASCII bytes as printable hex. Direct symlinks at the active log file path are rejected; the log parent directory must still be trusted and private.
+- UI binding handlers are snapshotted under a mutex and callback invocations are serialized per binding. A toggle callback failure after a committed state change returns `UIError::CallbackFailedAfterCommit`.
+- AIP enforcement now requires a scoped receipt containing a nonzero policy generation and the declared access surfaces. `EnforcedOnDeclaredSurfaces` is not a universal-isolation proof. Blocking must be confirmed through `block_session_confirmed()`; missing receipts and unconfirmed blocks fail closed.
+- AIP controller calls are made without the AIP state mutex; lifecycle re-entry/concurrency returns `OperationInProgress`. A shared-ownership controller constructor is available.
+- AIP audit JSONL includes a monotonic per-session sequence. Default session correlation IDs are unique within the process but are not authentication secrets. Invalid finding enums and undersized audit configurations are rejected.
+
+
+### v0.3.2 security and lifecycle notes
+
+- `RateLimitConfig`, `TokenBucket`, `RequestGuard`, and `IpTimeline` reject invalid or excessive limits rather than silently falling back to weaker defaults.
+- Current hard limits: 16,384 tracked clients, 1,024 bytes per client key, 1,000,000 maximum token capacity/refill values, 16 MiB payload, 1,024 headers, 64 KiB target, and a 60-second suspicion window.
+- `AIP::covered_access_surfaces()` and `AIP::policy_generation()` expose the current host-attested scope. The shared-pointer constructor owns the controller; the reference constructor remains borrowed and requires the controller to outlive AIP.
+- `AIP::deactivate()` returns `AIPResult`; inspect it rather than assuming shutdown blocked the session.
+- UI runtime disable requires `Shield::allow_runtime_disable()` before `protect()`. `UIError::Unauthorized` means a disable attempt was denied. `UIError::CallbackFailedAfterCommit` means a toggle's state changed but its callback threw.
+- LogWriter rejects a direct symlink at the active file path. The parent directory must remain private; standard C++ stream APIs do not eliminate parent-directory races or provide cross-process coordination.

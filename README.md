@@ -1,4 +1,4 @@
-# MiniShield v0.3.1
+# MiniShield v0.3.2
 
 **MiniShield** is a small, header-only C++20 library for application-level request admission control and host-integrated agent intervention support.
 
@@ -10,7 +10,7 @@
 - Optional AIP templates, in-memory synthetic decoy resources, bounded JSONL audit, and findings handoff.
 - Framework-neutral UI Bridge for connecting user-built GUI widgets to MiniShield actions, callbacks, and state.
 
-> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. AIP prompt templates are cooperative instructions and cannot control an external AI by themselves. The default AIP activation prepares a local decoy only; external access enforcement requires a host-provided access controller covering every route available to the Agent. MiniShield does not provide sockets, protocol parsing, connection management, distributed rate limiting, upstream network mitigation, or a GUI framework.
+> **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. AIP prompt templates are cooperative instructions and cannot control an external AI by themselves. The default AIP activation prepares a local decoy only; host enforcement is reported only for access surfaces explicitly attested by the host adapter. This receipt does not prove that routes outside the host-controlled boundary are blocked. MiniShield does not provide sockets, protocol parsing, connection management, distributed rate limiting, upstream network mitigation, or a GUI framework.
 
 ## Documentation
 
@@ -72,7 +72,7 @@ auto protection_toggle = ui.toggle("protection")
 // protection_toggle.value();
 ~~~
 
-The bridge also exposes ui.statistics() and ui.logging_status() for dashboard panels. It is a native, in-process C++ API—not an HTTP server or remote-control endpoint. See the UI Bridge Integration Guide.
+The bridge also exposes ui.statistics() and ui.logging_status() for dashboard panels. It is a native, in-process C++ API—not an HTTP server or remote-control endpoint. Runtime disable is denied by default; opt in before protect() with shield.allow_runtime_disable() only when a trusted administrative path is in place. See the UI Bridge Integration Guide.
 
 Keep each binding alive while its GUI widget can invoke it. Stop or disconnect GUI callbacks before destroying the associated `Shield`.
 
@@ -93,7 +93,7 @@ int main() {
 }
 ~~~
 
-For external enforcement, the host application must implement ms::AIPAccessController, block the original target and allow only the isolated decoy across every Agent access path. The controller must outlive AIP and fail closed. AIP includes only static synthetic resources and bounded JSONL handoff; it does not include a network listener, proxy, database server, or code executor.
+For host enforcement, implement ms::AIPAccessController and return an AIPEnforcementReceipt with a nonzero policy generation and the exact access surfaces covered. The controller must block the original target, permit only the isolated decoy on those declared surfaces, and confirm session blocking during teardown. A valid receipt is a host attestation, not independent proof of routes the host did not register or control. Prefer the shared_ptr AIP constructor for controller lifetime safety. See docs/AIP.md.
 
 ## Hybrid logging
 
@@ -111,7 +111,7 @@ const auto log_status = shield.logging_status();
 
 logging_status() returns lines_written, write_failures, and rotation_failures. Failed file opens, writes, and rotations are observable; a failed rotation does not append to an oversized active file.
 
-All LogWriter instances in one process that resolve to the same normalized absolute path share a path state and mutex. This protects size checks, writes, and rotation between separate Shield instances. When writers configure different positive size limits, the strictest (smallest) limit remains in force for that path-state lifetime. A writer configured with a zero limit refuses its own writes without disabling other writers. This does not coordinate separate processes or distinct symlink/hard-link aliases.
+All LogWriter instances in one process that resolve to the same normalized absolute path share a path state and mutex. This protects size checks, writes, and rotation between separate Shield instances. Direct symlinks at the active log path are rejected. The parent directory must still be private and not attacker-writable: standard C++ stream APIs cannot eliminate parent-path replacement races or provide cross-process locking. Distinct symlink/hard-link aliases and separate processes are not coordinated.
 
 Writes remain synchronous and flushed per line. This is a reliability patch, not an asynchronous logger: disk I/O and the per-logger mutex can still add request-path latency. Stop and join all request threads before destroying the Shield. flush_logs() is serialized with event recording.
 
@@ -135,7 +135,16 @@ ctest --test-dir build-tsan --output-on-failure
 
 CMake first runs a small multi-threaded TSan runtime probe. If the sanitizer runtime crashes or cannot execute on the current host, CMake prints a warning and builds the tests without TSan instrumentation instead of letting the sanitizer runtime crash the suite. In that fallback case, passing CTest results validate normal behavior only; they do **not** constitute a ThreadSanitizer race check. The Ubuntu CI job still runs the fully instrumented suite. To retry the probe after changing the toolchain/runtime, remove `MINISHIELD_TSAN_RUNTIME_WORKS` from the CMake cache or use a fresh build directory.
 
-Tests cover concurrent request logging, concurrent flushing, multiple Shield instances sharing one path, rotation under concurrent writers, invalid-input event classification, visible I/O failures, AIP behavior, and UI bindings/callbacks.
+Tests cover concurrent request logging and UI callback dispatch, bounded client churn and timeline eviction, request/configuration hard limits, escaped log keys, direct symlink rejection, AIP enforcement receipts and block confirmation, and callback failure after committed state changes.
+
+## v0.3.2 Security hardening
+
+- Shield initialization is transactional; invalid configurations fail closed.
+- Runtime disable is denied by default. Explicitly opt in before `protect()` with `allow_runtime_disable()` only for a trusted administrative path.
+- Client and timeline resources have hard bounds. Client-capacity pressure is represented separately from ordinary token-bucket exhaustion.
+- AIP enforcement requires a scoped receipt and a host-side confirmation that the exact policy generation remains active. It covers only declared surfaces, not unknown paths or external routes.
+- AIP shutdown reports whether the host confirmed blocking. The shared-controller constructor is available for safe lifetime ownership.
+- UI bindings use handler snapshots and serialized callback invocation. A toggle callback failure after commit is reported distinctly.
 
 ## Integration notes
 

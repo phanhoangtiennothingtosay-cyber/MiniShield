@@ -1,14 +1,30 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
+
+namespace minishield::detail {
+
+inline std::string make_default_aip_session_id() {
+    static std::atomic<std::uint64_t> sequence{0};
+    const auto ticks = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return "local-" + std::to_string(ticks) + "-" +
+           std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+}
+
+} // namespace minishield::detail
 
 namespace minishield {
 
 struct AIPConfig {
-    std::string session_id = "local-session";
+    // Unique correlation identifier, not an authentication token.
+    std::string session_id = detail::make_default_aip_session_id();
     std::size_t max_events = 128;
     std::size_t max_findings = 32;
     std::size_t max_audit_bytes = 64U * 1024U;
@@ -21,6 +37,8 @@ inline constexpr std::size_t aip_hard_max_events = 4096;
 inline constexpr std::size_t aip_hard_max_findings = 128;
 inline constexpr std::size_t aip_hard_max_audit_bytes = 1024U * 1024U;
 inline constexpr std::size_t aip_hard_max_field_bytes = 1024;
+inline constexpr std::size_t aip_min_field_bytes = 64;
+inline constexpr std::size_t aip_min_audit_overhead_bytes = 256;
 
 // JSON strings must be valid UTF-8. Reject malformed, overlong, surrogate,
 // and out-of-range code points before serializing externally supplied text.
@@ -77,9 +95,10 @@ inline bool valid_aip_config(const AIPConfig& config) noexcept {
            config.max_events <= aip_hard_max_events &&
            config.max_findings > 0 &&
            config.max_findings <= aip_hard_max_findings &&
-           config.max_audit_bytes >= 128 &&
+           config.max_audit_bytes >=
+               aip_min_audit_overhead_bytes + config.session_id.size() &&
            config.max_audit_bytes <= aip_hard_max_audit_bytes &&
-           config.max_field_bytes > 0 &&
+           config.max_field_bytes >= aip_min_field_bytes &&
            config.max_field_bytes <= aip_hard_max_field_bytes;
 }
 

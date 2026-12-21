@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(MiniShield
-    VERSION 0.3.1
+    VERSION 0.3.2
     DESCRIPTION "A minimal, zero-dependency C++20 request protection library"
     LANGUAGES CXX
 )

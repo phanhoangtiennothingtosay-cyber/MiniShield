@@ -1,6 +1,8 @@
 #include <minishield/aip.hpp>
 
 #include <cstdlib>
+#include <functional>
+#include <memory>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -19,22 +21,46 @@ void check(bool condition, const char* expression, int line) {
 
 class TestAccessController final : public ms::AIPAccessController {
 public:
-    explicit TestAccessController(bool allow) : allow_(allow) {}
+    explicit TestAccessController(bool allow, bool provide_receipt = true)
+        : allow_(allow), provide_receipt_(provide_receipt) {}
 
-    bool enforce_decoy_only() noexcept override {
+    bool enforce_decoy_only(std::string_view session_id) noexcept override {
         ++enforce_calls;
-        return allow_;
+        if (on_enforce) on_enforce();
+        return allow_ && !session_id.empty();
     }
 
-    void block_session() noexcept override {
+    std::optional<ms::AIPEnforcementReceipt>
+    enforcement_receipt(std::string_view session_id) const override {
+        if (!provide_receipt_) return std::nullopt;
+        return ms::AIPEnforcementReceipt{
+            std::string(session_id), 7, {"tool-broker", "network-gateway"}};
+    }
+
+    bool enforcement_is_active(
+        std::string_view session_id,
+        const ms::AIPEnforcementReceipt& receipt) const noexcept override {
+        return allow_ && receipt.session_id == session_id &&
+               receipt.policy_generation == 7;
+    }
+
+    void block_session(std::string_view session_id) noexcept override {
         ++block_calls;
-        blocked = true;
+        blocked = !session_id.empty();
+    }
+
+    bool block_session_confirmed(std::string_view session_id) noexcept override {
+        block_session(session_id);
+        return confirm_block_ && blocked;
     }
 
     bool allow_ = true;
+    bool provide_receipt_ = true;
+    bool confirm_block_ = true;
     bool blocked = false;
     int enforce_calls = 0;
     int block_calls = 0;
+    std::function<void()> on_enforce;
 };
 
 } // namespace
@@ -80,6 +106,7 @@ int main() {
     CHECK(audit.find("DECOY_INTERACTION") != std::string::npos);
     CHECK(audit.find("FINDING_RECORDED") != std::string::npos);
     CHECK(audit.find("FINDING_DUPLICATE") != std::string::npos);
+    CHECK(audit.find("\"sequence\":1") != std::string::npos);
     const auto audit_status = local.audit_status();
     CHECK(audit_status.events_recorded == 3);
     CHECK(audit_status.findings_recorded == 1);
@@ -89,7 +116,7 @@ int main() {
     CHECK(local.stop_and_handoff_prompt().find("STOP_AND_HANDOFF") != std::string_view::npos);
     CHECK(local.redirect_to_decoy_prompt().find("REDIRECT_TO_DECOY") != std::string_view::npos);
 
-    local.deactivate();
+    CHECK(static_cast<bool>(local.deactivate()));
     CHECK(local.status() == ms::AIPStatus::Stopped);
     CHECK(!local.read_decoy_resource("/environment/system.json").has_value());
     CHECK(local.activate().error == ms::AIPError::AlreadyStopped);
@@ -103,10 +130,40 @@ int main() {
         CHECK(result.enforced());
         CHECK(guarded.enforced());
         CHECK(good_gate.enforce_calls == 1);
-        guarded.deactivate();
+        CHECK(guarded.policy_generation() == 7);
+        const auto surfaces = guarded.covered_access_surfaces();
+        CHECK(surfaces.size() == 2);
+        CHECK(static_cast<bool>(guarded.deactivate()));
         CHECK(good_gate.blocked);
         CHECK(good_gate.block_calls == 1);
     }
+
+    // Host callbacks can inspect AIP state and lifecycle re-entry fails fast.
+    TestAccessController reentrant_gate(true);
+    ms::AIP reentrant(reentrant_gate);
+    ms::AIPError nested_lifecycle_error = ms::AIPError::None;
+    reentrant_gate.on_enforce = [&] {
+        CHECK(reentrant.status() == ms::AIPStatus::Enforcing);
+        nested_lifecycle_error = reentrant.deactivate().error;
+    };
+    CHECK(static_cast<bool>(reentrant.activate()));
+    CHECK(nested_lifecycle_error == ms::AIPError::OperationInProgress);
+    CHECK(static_cast<bool>(reentrant.deactivate()));
+
+    // Shared ownership keeps the controller alive through AIP teardown.
+    auto shared_gate = std::make_shared<TestAccessController>(true);
+    ms::AIP owned_controller(shared_gate);
+    shared_gate.reset();
+    CHECK(owned_controller.activate().enforced());
+    CHECK(static_cast<bool>(owned_controller.deactivate()));
+
+    bool null_controller_rejected = false;
+    try {
+        ms::AIP invalid_controller(std::shared_ptr<ms::AIPAccessController>{});
+    } catch (const std::invalid_argument&) {
+        null_controller_rejected = true;
+    }
+    CHECK(null_controller_rejected);
 
     // A rejected adapter fails closed and cannot claim enforcement.
     TestAccessController bad_gate(false);
@@ -117,6 +174,81 @@ int main() {
     CHECK(rejected.status() == ms::AIPStatus::Failed);
     CHECK(bad_gate.blocked);
     CHECK(bad_gate.block_calls == 1);
+
+    // A receipt that the controller cannot re-confirm is not enforcement.
+    class StaleReceiptController final : public ms::AIPAccessController {
+    public:
+        bool enforce_decoy_only(std::string_view session_id) noexcept override {
+            return !session_id.empty();
+        }
+        std::optional<ms::AIPEnforcementReceipt>
+        enforcement_receipt(std::string_view session_id) const override {
+            return ms::AIPEnforcementReceipt{
+                std::string(session_id), 9, {"tool-broker"}};
+        }
+        bool enforcement_is_active(
+            std::string_view,
+            const ms::AIPEnforcementReceipt&) const noexcept override {
+            return false;
+        }
+        void block_session(std::string_view session_id) noexcept override {
+            blocked = !session_id.empty();
+        }
+        bool block_session_confirmed(std::string_view session_id) noexcept override {
+            block_session(session_id);
+            return blocked;
+        }
+        bool blocked = false;
+    } stale_gate;
+    ms::AIP stale_aip(stale_gate);
+    CHECK(stale_aip.activate().error == ms::AIPError::EnforcementReceiptInvalid);
+    CHECK(stale_gate.blocked);
+
+    // A receipt cannot be replayed across AIP sessions.
+    class CrossSessionController final : public ms::AIPAccessController {
+    public:
+        bool enforce_decoy_only(std::string_view session_id) noexcept override {
+            return !session_id.empty();
+        }
+        std::optional<ms::AIPEnforcementReceipt>
+        enforcement_receipt(std::string_view) const override {
+            return ms::AIPEnforcementReceipt{
+                "another-session", 11, {"tool-broker"}};
+        }
+        bool enforcement_is_active(
+            std::string_view,
+            const ms::AIPEnforcementReceipt&) const noexcept override {
+            return true;
+        }
+        void block_session(std::string_view session_id) noexcept override {
+            blocked = !session_id.empty();
+        }
+        bool block_session_confirmed(std::string_view session_id) noexcept override {
+            block_session(session_id);
+            return blocked;
+        }
+        bool blocked = false;
+    } cross_session_gate;
+    ms::AIP cross_session_aip(cross_session_gate);
+    CHECK(cross_session_aip.activate().error ==
+          ms::AIPError::EnforcementReceiptInvalid);
+    CHECK(cross_session_gate.blocked);
+
+    // A positive legacy bool without a scoped receipt cannot claim enforcement.
+    TestAccessController no_receipt_gate(true, false);
+    ms::AIP no_receipt(no_receipt_gate);
+    const auto no_receipt_result = no_receipt.activate();
+    CHECK(!static_cast<bool>(no_receipt_result));
+    CHECK(no_receipt_result.error == ms::AIPError::EnforcementReceiptInvalid);
+    CHECK(no_receipt.status() == ms::AIPStatus::Failed);
+    CHECK(no_receipt_gate.blocked);
+
+    // A block operation without host confirmation remains visibly unconfirmed.
+    TestAccessController unconfirmed_block_gate(false);
+    unconfirmed_block_gate.confirm_block_ = false;
+    ms::AIP unconfirmed_block(unconfirmed_block_gate);
+    CHECK(unconfirmed_block.activate().error == ms::AIPError::BlockUnconfirmed);
+    CHECK(unconfirmed_block.status() == ms::AIPStatus::Failed);
 
     // Hard caps prevent accidental unbounded resource configurations.
     ms::AIPConfig invalid_config;

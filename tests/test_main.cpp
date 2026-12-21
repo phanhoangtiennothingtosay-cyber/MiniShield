@@ -5,7 +5,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
+#include <stdexcept>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -59,6 +62,60 @@ int main() {
 
     request.payload_size = 2U * 1024U * 1024U;
     CHECK(guard.inspect(request) == GuardResult::PayloadTooLarge);
+
+    Shield invalid_config_shield;
+    invalid_config_shield.max_clients(0);
+    CHECK(!invalid_config_shield.protect());
+    CHECK(!invalid_config_shield.allow("client-invalid-config"));
+    invalid_config_shield.max_clients(32);
+    CHECK(invalid_config_shield.protect());
+    CHECK(invalid_config_shield.allow("client-recovered"));
+
+    bool invalid_limiter_rejected = false;
+    try {
+        RateLimitConfig invalid_rate;
+        invalid_rate.max_clients = hard_max_tracked_clients + 1;
+        RateLimiter should_throw(invalid_rate);
+    } catch (const std::invalid_argument&) {
+        invalid_limiter_rejected = true;
+    }
+    CHECK(invalid_limiter_rejected);
+
+    bool invalid_bucket_rejected = false;
+    try {
+        TokenBucket invalid_bucket(
+            std::numeric_limits<double>::infinity(), 1.0);
+    } catch (const std::invalid_argument&) {
+        invalid_bucket_rejected = true;
+    }
+    CHECK(invalid_bucket_rejected);
+
+    RateLimitConfig single_client_config;
+    single_client_config.max_clients = 1;
+    single_client_config.idle_timeout = std::chrono::hours(1);
+    RateLimiter single_client(single_client_config);
+    CHECK(single_client.check("known") == RateLimitResult::Accepted);
+    CHECK(single_client.check("new-client") == RateLimitResult::ClientCapacityReached);
+
+    IpTimeline lru_timeline(2, 1, 3);
+    CHECK(lru_timeline.record("alpha", 1, false, false));
+    CHECK(!lru_timeline.record("beta", 1, true, false));
+    CHECK(!lru_timeline.record("gamma", 2, true, false));
+    CHECK(lru_timeline.record("alpha", 3, false, false));
+
+    IpTimeline monotonic_timeline(2, 2, 3);
+    CHECK(!monotonic_timeline.record("clock-client", 10, false, false));
+    CHECK(monotonic_timeline.record("clock-client", 1, false, false));
+
+    bool invalid_guard_rejected = false;
+    try {
+        GuardConfig invalid_guard;
+        invalid_guard.max_payload_size = hard_max_payload_size + 1;
+        RequestGuard should_throw(invalid_guard);
+    } catch (const std::invalid_argument&) {
+        invalid_guard_rejected = true;
+    }
+    CHECK(invalid_guard_rejected);
 
     Shield shield;
     shield.rate_limit(30.0, 10.0)
@@ -148,6 +205,59 @@ int main() {
     CHECK(invalid_log.find("INVALID_REQUEST") != std::string::npos);
     CHECK(invalid_log.find("RATE_LIMITED") == std::string::npos);
     std::filesystem::remove(invalid_log_path);
+
+    // Control bytes in untrusted client keys are rendered as printable escapes.
+    const std::string escaped_log_path = "minishield-escaped-key-test.log";
+    std::filesystem::remove(escaped_log_path);
+    {
+        Shield escaped;
+        escaped.log_to(escaped_log_path);
+        CHECK(escaped.protect());
+        const std::string hostile_key{"bad\t\x1B\n", 6};
+        CHECK(escaped.allow(hostile_key));
+        escaped.flush_logs();
+    }
+    const std::string escaped_log = read_file(escaped_log_path);
+    CHECK(escaped_log.find("bad\\x09\\x1B\\x0A") != std::string::npos);
+    std::filesystem::remove(escaped_log_path);
+
+    // A full client table records a global capacity event without creating
+    // per-key timeline entries for unbounded unknown-key churn.
+    const std::string capacity_log_path = "minishield-capacity-test.log";
+    std::filesystem::remove(capacity_log_path);
+    {
+        Shield capacity_guard;
+        capacity_guard.max_clients(1).log_to(capacity_log_path);
+        CHECK(capacity_guard.protect());
+        CHECK(capacity_guard.allow("first-client"));
+        for (int i = 0; i < 20; ++i) {
+            CHECK(!capacity_guard.allow("attacker-" + std::to_string(i)));
+        }
+        capacity_guard.flush_logs();
+    }
+    const std::string capacity_log = read_file(capacity_log_path);
+    CHECK(capacity_log.find("CLIENT_CAPACITY_REACHED") != std::string::npos);
+    CHECK(capacity_log.find("attacker-") == std::string::npos);
+    std::filesystem::remove(capacity_log_path);
+
+    // Direct active-log symlinks are rejected rather than followed.
+    const std::string symlink_target = "minishield-symlink-target.log";
+    const std::string symlink_path = "minishield-symlink-log.log";
+    std::filesystem::remove(symlink_target);
+    std::filesystem::remove(symlink_path);
+    {
+        std::ofstream target(symlink_target, std::ios::binary);
+        target << "protected";
+    }
+    std::error_code symlink_ec;
+    std::filesystem::create_symlink(symlink_target, symlink_path, symlink_ec);
+    if (!symlink_ec) {
+        LogWriter symlink_writer(symlink_path);
+        CHECK(!symlink_writer.write_line("must-not-follow"));
+        CHECK(read_file(symlink_target) == "protected");
+        std::filesystem::remove(symlink_path);
+    }
+    std::filesystem::remove(symlink_target);
 
     // Concurrent request logging and flush_logs() must preserve events and timeline totals.
     const std::string concurrent_log_path = "minishield-concurrent-test.log";

@@ -11,6 +11,8 @@ enum class UIError {
     NotInitialized,
     UnboundProperty,
     CallbackFailed,
+    CallbackFailedAfterCommit,
+    Unauthorized,
     InvalidAction
 };
 
@@ -33,6 +35,8 @@ struct UIResult {
             case UIError::NotInitialized: return "call Shield::protect() before using management actions";
             case UIError::UnboundProperty: return "toggle is not bound to a MiniShield property";
             case UIError::CallbackFailed: return "a user callback threw an exception";
+            case UIError::CallbackFailedAfterCommit: return "state was changed, but the callback threw an exception";
+            case UIError::Unauthorized: return "runtime protection disable is not authorized";
             case UIError::InvalidAction: return "unknown MiniShield UI action";
         }
         return "unknown UI error";

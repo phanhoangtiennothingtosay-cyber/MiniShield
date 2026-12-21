@@ -71,8 +71,20 @@ public:
     Shield& suspicion_threshold(std::uint64_t rejected_count,
                                 std::uint64_t window_seconds) {
         ensure_configurable();
+        const auto effective_window = window_seconds ? window_seconds : 1;
+        if (effective_window > hard_max_suspicion_window_seconds) {
+            throw std::invalid_argument("suspicion window exceeds MiniShield hard limit");
+        }
         suspicion_count_ = rejected_count;
-        suspicion_window_seconds_ = window_seconds ? window_seconds : 1;
+        suspicion_window_seconds_ = effective_window;
+        return *this;
+    }
+
+    // Runtime disable is denied by default. Applications must explicitly opt
+    // in before protect() and expose this only through trusted administration.
+    Shield& allow_runtime_disable(bool allow = true) {
+        ensure_configurable();
+        allow_runtime_disable_ = allow;
         return *this;
     }
 
@@ -80,23 +92,49 @@ public:
     bool protect() {
         if (rate_limiter_) return true;
 
-        rate_limiter_ = std::make_unique<RateLimiter>(config_.rate_limit);
-        request_guard_ = RequestGuard(config_.request_guard);
-        if (!log_path_.empty()) {
-            logger_ = std::make_unique<EventLogger>(
-                log_path_, log_max_file_bytes_, config_.rate_limit.max_clients,
-                suspicion_count_, suspicion_window_seconds_);
+        // Transactional initialization: nothing becomes visible until every
+        // component, including optional logging, has been constructed.
+        try {
+            if ((!log_path_.empty() && log_max_file_bytes_ == 0) ||
+                config_.request_guard.max_payload_size > hard_max_payload_size ||
+                config_.request_guard.max_header_count > hard_max_header_count ||
+                config_.request_guard.max_target_length > hard_max_target_length) {
+                return false;
+            }
+            auto limiter = std::make_unique<RateLimiter>(config_.rate_limit);
+            RequestGuard guard(config_.request_guard);
+            std::unique_ptr<EventLogger> logger;
+            if (!log_path_.empty()) {
+                logger = std::make_unique<EventLogger>(
+                    log_path_, log_max_file_bytes_, config_.rate_limit.max_clients,
+                    suspicion_count_, suspicion_window_seconds_);
+            }
+
+            rate_limiter_ = std::move(limiter);
+            request_guard_ = guard;
+            logger_ = std::move(logger);
+            protection_enabled_.store(true, std::memory_order_release);
+            return true;
+        } catch (...) {
+            protection_enabled_.store(false, std::memory_order_release);
+            return false;
         }
-        protection_enabled_.store(true, std::memory_order_release);
-        return true;
     }
 
     // Runtime switch intended for trusted, in-process management interfaces.
     // Disabling protection bypasses metadata checks and rate limiting.
     [[nodiscard]] bool set_protection_enabled(bool enabled) noexcept {
-        if (!rate_limiter_) return false;
+        if (!rate_limiter_ || (!enabled && !allow_runtime_disable_)) return false;
         protection_enabled_.store(enabled, std::memory_order_release);
         return true;
+    }
+
+    [[nodiscard]] bool initialized() const noexcept {
+        return rate_limiter_ != nullptr;
+    }
+
+    [[nodiscard]] bool runtime_disable_allowed() const noexcept {
+        return allow_runtime_disable_;
     }
 
     [[nodiscard]] bool protection_enabled() const noexcept {
@@ -156,6 +194,7 @@ private:
         switch (result) {
             case RateLimitResult::Accepted: return LogEvent::RequestAccepted;
             case RateLimitResult::RateLimited: return LogEvent::RateLimited;
+            case RateLimitResult::ClientCapacityReached: return LogEvent::ClientCapacityReached;
             case RateLimitResult::Invalid: return LogEvent::InvalidRequest;
         }
         return LogEvent::InvalidRequest;
@@ -177,6 +216,7 @@ private:
     std::size_t log_max_file_bytes_ = 8U * 1024U * 1024U;
     std::uint64_t suspicion_count_ = 10;
     std::uint64_t suspicion_window_seconds_ = 5;
+    bool allow_runtime_disable_ = false;
 };
 
 } // namespace minishield

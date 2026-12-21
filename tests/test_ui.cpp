@@ -1,9 +1,12 @@
 #include <minishield/minishield.hpp>
 #include <minishield/ui.hpp>
 
+#include <atomic>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -20,7 +23,17 @@ void check(bool condition, const char* expression, int line) {
 } // namespace
 
 int main() {
+    // Runtime disable is denied unless explicitly configured before protect().
+    ms::Shield restricted;
+    CHECK(restricted.protect());
+    ms::UIBridge restricted_ui(restricted);
+    auto denied_stop = restricted_ui.button("deny-stop")
+        .on_click(ms::action::disable_protection);
+    CHECK(denied_stop.click().error == ms::UIError::Unauthorized);
+    CHECK(restricted.protection_enabled());
+
     ms::Shield shield;
+    shield.allow_runtime_disable();
     ms::UIBridge ui(shield);
 
     // Built-in actions require an initialized Shield.
@@ -114,6 +127,31 @@ int main() {
         throw std::runtime_error("user callback failure");
     });
     CHECK(throwing.click().error == ms::UIError::CallbackFailed);
+
+    auto callback_failed_after_commit = ui.toggle("toggle-callback-fails")
+        .bind(ms::property::protection_enabled)
+        .on_change([](bool) { throw std::runtime_error("post-commit callback failure"); });
+    CHECK(callback_failed_after_commit.set(false).error ==
+          ms::UIError::CallbackFailedAfterCommit);
+    CHECK(!shield.protection_enabled());
+    CHECK(shield.set_protection_enabled(true));
+
+    // Concurrent clicks use immutable handler snapshots.
+    std::atomic<int> concurrent_calls{0};
+    auto concurrent_button = ui.button("concurrent")
+        .on_click([&concurrent_calls] {
+            concurrent_calls.fetch_add(1, std::memory_order_relaxed);
+        });
+    std::vector<std::thread> clickers;
+    for (int i = 0; i < 4; ++i) {
+        clickers.emplace_back([&concurrent_button] {
+            for (int n = 0; n < 250; ++n) {
+                CHECK(static_cast<bool>(concurrent_button.click()));
+            }
+        });
+    }
+    for (auto& clicker : clickers) clicker.join();
+    CHECK(concurrent_calls.load(std::memory_order_relaxed) == 1000);
 
     auto unknown = ui.button("unknown-action")
         .on_click(static_cast<ms::UIAction>(999));

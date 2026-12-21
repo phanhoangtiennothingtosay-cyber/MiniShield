@@ -6,6 +6,7 @@
 #include <concepts>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -15,53 +16,47 @@
 namespace minishield {
 
 class ButtonBinding {
+private:
+    using Handler = std::function<UIResult()>;
+    struct SharedState {
+        mutable std::mutex mutex;
+        std::vector<Handler> handlers;
+        std::recursive_mutex invoke_mutex;
+    };
+
 public:
     ButtonBinding(Shield& shield, std::string_view id)
-        : shield_(&shield), id_(id), valid_(detail::valid_widget_id(id)) {}
+        : shield_(&shield), id_(id), valid_(detail::valid_widget_id(id)),
+          state_(std::make_shared<SharedState>()) {}
 
     [[nodiscard]] std::string_view id() const noexcept { return id_; }
     [[nodiscard]] bool valid() const noexcept { return valid_; }
 
     ButtonBinding& on_click(UIAction action_value) {
-        handlers_.clear();
-        return then(action_value);
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->handlers.clear();
+        append_action_locked(action_value);
+        return *this;
     }
 
     template <typename Callback>
         requires std::invocable<std::decay_t<Callback>&>
     ButtonBinding& on_click(Callback&& callback) {
-        handlers_.clear();
-        return then(std::forward<Callback>(callback));
+        using Function = std::decay_t<Callback>;
+        auto function = std::make_shared<Function>(
+            std::forward<Callback>(callback));
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->handlers.clear();
+        state_->handlers.emplace_back([function]() -> UIResult {
+            std::invoke(*function);
+            return {};
+        });
+        return *this;
     }
 
     ButtonBinding& then(UIAction action_value) {
-        switch (action_value) {
-            case UIAction::EnableProtection:
-                handlers_.emplace_back([shield = shield_]() noexcept {
-                    return shield->set_protection_enabled(true)
-                        ? UIResult{}
-                        : UIResult{UIError::NotInitialized};
-                });
-                break;
-            case UIAction::DisableProtection:
-                handlers_.emplace_back([shield = shield_]() noexcept {
-                    return shield->set_protection_enabled(false)
-                        ? UIResult{}
-                        : UIResult{UIError::NotInitialized};
-                });
-                break;
-            case UIAction::FlushLogs:
-                handlers_.emplace_back([shield = shield_]() {
-                    shield->flush_logs();
-                    return UIResult{};
-                });
-                break;
-            default:
-                handlers_.emplace_back([]() noexcept {
-                    return UIResult{UIError::InvalidAction};
-                });
-                break;
-        }
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        append_action_locked(action_value);
         return *this;
     }
 
@@ -71,7 +66,8 @@ public:
         using Function = std::decay_t<Callback>;
         auto function = std::make_shared<Function>(
             std::forward<Callback>(callback));
-        handlers_.emplace_back([function]() -> UIResult {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->handlers.emplace_back([function]() -> UIResult {
             std::invoke(*function);
             return {};
         });
@@ -80,10 +76,20 @@ public:
 
     [[nodiscard]] UIResult click() const noexcept {
         if (!valid_) return {UIError::InvalidWidgetId};
-        if (handlers_.empty()) return {UIError::NoHandler};
 
+        std::vector<Handler> snapshot;
         try {
-            for (const auto& handler : handlers_) {
+            {
+                std::lock_guard<std::mutex> lock(state_->mutex);
+                snapshot = state_->handlers;
+            }
+            if (snapshot.empty()) return {UIError::NoHandler};
+
+            // Serialize invocations of the same callback object. Recursive
+            // locking allows a callback to dispatch this binding again.
+            std::lock_guard<std::recursive_mutex> invoke_lock(state_->invoke_mutex);
+            // Invoke a stable snapshot without holding the state lock.
+            for (const auto& handler : snapshot) {
                 const auto result = handler();
                 if (!result) return result;
             }
@@ -94,12 +100,42 @@ public:
     }
 
 private:
-    using Handler = std::function<UIResult()>;
+    void append_action_locked(UIAction action_value) {
+        switch (action_value) {
+            case UIAction::EnableProtection:
+                state_->handlers.emplace_back([shield = shield_]() noexcept {
+                    if (!shield->initialized()) return UIResult{UIError::NotInitialized};
+                    return shield->set_protection_enabled(true)
+                        ? UIResult{}
+                        : UIResult{UIError::NotInitialized};
+                });
+                break;
+            case UIAction::DisableProtection:
+                state_->handlers.emplace_back([shield = shield_]() noexcept {
+                    if (!shield->initialized()) return UIResult{UIError::NotInitialized};
+                    return shield->set_protection_enabled(false)
+                        ? UIResult{}
+                        : UIResult{UIError::Unauthorized};
+                });
+                break;
+            case UIAction::FlushLogs:
+                state_->handlers.emplace_back([shield = shield_]() {
+                    shield->flush_logs();
+                    return UIResult{};
+                });
+                break;
+            default:
+                state_->handlers.emplace_back([]() noexcept {
+                    return UIResult{UIError::InvalidAction};
+                });
+                break;
+        }
+    }
 
     Shield* shield_;
     std::string id_;
     bool valid_;
-    std::vector<Handler> handlers_;
+    std::shared_ptr<SharedState> state_;
 };
 
 } // namespace minishield

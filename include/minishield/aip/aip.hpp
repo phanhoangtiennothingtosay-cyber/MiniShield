@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <mutex>
+#include <memory>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,16 +26,25 @@ public:
     explicit AIP(AIPConfig config = {})
         : config_(std::move(config)) {}
 
-    // The controller must outlive this AIP instance. It must control the
-    // complete access path used by the external Agent.
+    // Borrowed controller: it must outlive this AIP object.
     explicit AIP(AIPAccessController& controller, AIPConfig config = {})
         : config_(std::move(config)), controller_(&controller) {}
 
+    // Shared ownership variant prevents a dangling controller during teardown.
+    explicit AIP(std::shared_ptr<AIPAccessController> controller,
+                 AIPConfig config = {})
+        : config_(std::move(config)), controller_owner_(std::move(controller)),
+          controller_(controller_owner_.get()) {
+        if (!controller_owner_) {
+            throw std::invalid_argument("AIP shared access controller must not be null");
+        }
+    }
+
     ~AIP() {
         try {
-            deactivate();
+            (void)deactivate();
         } catch (...) {
-            // Destruction must not throw. Access-controller methods are noexcept.
+            // Destruction must not throw.
         }
     }
 
@@ -42,44 +53,113 @@ public:
     AIP(AIP&&) = delete;
     AIP& operator=(AIP&&) = delete;
 
-    // Without a host access controller this prepares a local decoy only.
-    // It does not redirect or isolate an external Agent.
     [[nodiscard]] AIPResult activate() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> operation_lock(operation_mutex_, std::try_to_lock);
+        if (!operation_lock.owns_lock()) {
+            return {AIPError::OperationInProgress, status()};
+        }
+        bool invalid_configuration = false;
 
-        if (status_ == AIPStatus::Stopped) {
-            return {AIPError::AlreadyStopped, status_};
-        }
-        if (status_ == AIPStatus::Prepared || status_ == AIPStatus::Enforced) {
-            return {AIPError::None, status_};
-        }
-        if (!detail::valid_aip_config(config_)) {
-            if (controller_ != nullptr) controller_->block_session();
-            status_ = AIPStatus::Failed;
-            return {AIPError::InvalidConfiguration, status_};
-        }
-
-        if (controller_ != nullptr) {
-            if (!controller_->enforce_decoy_only()) {
-                controller_->block_session();
-                status_ = AIPStatus::Failed;
-                return {AIPError::AccessGateRejected, status_};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (status_ == AIPStatus::Stopped) {
+                return {AIPError::AlreadyStopped, status_};
             }
-            status_ = AIPStatus::Enforced;
-        } else {
-            status_ = AIPStatus::Prepared;
+            if (status_ == AIPStatus::Prepared || status_ == AIPStatus::Enforced) {
+                return {AIPError::None, status_};
+            }
+            if (!detail::valid_aip_config(config_)) {
+                status_ = AIPStatus::Failed;
+                invalid_configuration = true;
+            } else if (controller_ == nullptr) {
+                status_ = AIPStatus::Prepared;
+                return {AIPError::None, status_};
+            } else {
+                status_ = AIPStatus::Enforcing;
+            }
         }
-        return {AIPError::None, status_};
+
+        if (invalid_configuration) {
+            if (controller_ != nullptr &&
+                !controller_->block_session_confirmed(config_.session_id)) {
+                return {AIPError::BlockUnconfirmed, AIPStatus::Failed};
+            }
+            return {AIPError::InvalidConfiguration, AIPStatus::Failed};
+        }
+
+        bool accepted = false;
+        std::optional<AIPEnforcementReceipt> receipt;
+        // Host code runs without the state mutex held. The operation mutex
+        // serializes activate/deactivate while status() remains re-entrant.
+        accepted = controller_->enforce_decoy_only(config_.session_id);
+        if (accepted) {
+            try {
+                receipt = controller_->enforcement_receipt(config_.session_id);
+            } catch (...) {
+                receipt.reset();
+            }
+        }
+
+        const bool valid_receipt = accepted && receipt_is_valid(receipt, config_.session_id) &&
+            controller_->enforcement_is_active(config_.session_id, *receipt);
+        if (!valid_receipt) {
+            const bool blocked = controller_->block_session_confirmed(config_.session_id);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                status_ = AIPStatus::Failed;
+                policy_generation_ = 0;
+                covered_surfaces_.clear();
+            }
+            if (!blocked) return {AIPError::BlockUnconfirmed, AIPStatus::Failed};
+            return {
+                accepted ? AIPError::EnforcementReceiptInvalid
+                         : AIPError::AccessGateRejected,
+                AIPStatus::Failed
+            };
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            policy_generation_ = receipt->policy_generation;
+            covered_surfaces_ = std::move(receipt->covered_surfaces);
+            status_ = AIPStatus::Enforced;
+        }
+        return {AIPError::None, AIPStatus::Enforced};
     }
 
-    // Fail closed: when a controlled session is stopped, the host controller
-    // must keep the session blocked rather than restore the original target.
-    void deactivate() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (status_ == AIPStatus::Prepared || status_ == AIPStatus::Enforced) {
-            if (controller_ != nullptr) controller_->block_session();
-            status_ = AIPStatus::Stopped;
+    // Blocking is confirmed separately from requesting it. A legacy adapter
+    // may perform the block, but cannot claim confirmation without overriding
+    // block_session_confirmed().
+    AIPResult deactivate() {
+        std::unique_lock<std::mutex> operation_lock(operation_mutex_, std::try_to_lock);
+        if (!operation_lock.owns_lock()) {
+            return {AIPError::OperationInProgress, status()};
         }
+        bool should_block = false;
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (status_ == AIPStatus::Stopped) {
+                return {AIPError::None, AIPStatus::Stopped};
+            }
+            if (status_ == AIPStatus::Inactive) {
+                status_ = AIPStatus::Stopped;
+                return {AIPError::None, AIPStatus::Stopped};
+            }
+            should_block = controller_ != nullptr;
+            status_ = AIPStatus::Stopping;
+        }
+
+        const bool blocked = !should_block || controller_->block_session_confirmed(config_.session_id);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            policy_generation_ = 0;
+            covered_surfaces_.clear();
+            status_ = blocked ? AIPStatus::Stopped : AIPStatus::Failed;
+        }
+        return blocked
+            ? AIPResult{AIPError::None, AIPStatus::Stopped}
+            : AIPResult{AIPError::BlockUnconfirmed, AIPStatus::Failed};
     }
 
     [[nodiscard]] AIPStatus status() const {
@@ -90,6 +170,16 @@ public:
     [[nodiscard]] bool enforced() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return status_ == AIPStatus::Enforced;
+    }
+
+    [[nodiscard]] std::uint64_t policy_generation() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return policy_generation_;
+    }
+
+    [[nodiscard]] std::vector<std::string> covered_access_surfaces() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return covered_surfaces_;
     }
 
     [[nodiscard]] std::string_view session_id() const noexcept {
@@ -105,8 +195,6 @@ public:
         return DecoyEnvironment::read(path);
     }
 
-    // Call this from the host's decoy adapter after an interaction is observed.
-    // Unknown paths are rejected; the decoy is read-only and has no code executor.
     [[nodiscard]] bool record_interaction(std::string_view path,
                                           std::string_view action) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -123,6 +211,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if ((status_ != AIPStatus::Prepared && status_ != AIPStatus::Enforced) ||
             finding.id.empty() || finding.asset.empty() || finding.summary.empty() ||
+            !valid_finding_status(finding.status) ||
             !valid_field(finding.id) || !valid_field(finding.asset) ||
             !valid_field(finding.category) || !valid_field(finding.severity) ||
             !valid_field(finding.confidence) || !valid_field(finding.summary) ||
@@ -202,6 +291,44 @@ public:
     }
 
 private:
+    [[nodiscard]] static bool receipt_is_valid(
+        const std::optional<AIPEnforcementReceipt>& receipt,
+        std::string_view expected_session_id) noexcept {
+        if (!receipt || receipt->session_id != expected_session_id ||
+            receipt->session_id.empty() ||
+            receipt->policy_generation == 0 ||
+            receipt->covered_surfaces.empty() ||
+            receipt->covered_surfaces.size() > 32) {
+            return false;
+        }
+        for (std::size_t i = 0; i < receipt->covered_surfaces.size(); ++i) {
+            const auto& surface = receipt->covered_surfaces[i];
+            if (surface.empty() || surface.size() > 128 ||
+                !detail::valid_utf8(surface)) {
+                return false;
+            }
+            for (const unsigned char ch : surface) {
+                if (ch <= 0x20U || ch >= 0x7FU) return false;
+            }
+            for (std::size_t j = 0; j < i; ++j) {
+                if (receipt->covered_surfaces[j] == surface) return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] static bool valid_finding_status(FindingStatus status) noexcept {
+        switch (status) {
+            case FindingStatus::New:
+            case FindingStatus::Known:
+            case FindingStatus::Updated:
+            case FindingStatus::Unconfirmed:
+            case FindingStatus::NeedsReview:
+                return true;
+        }
+        return false;
+    }
+
     [[nodiscard]] bool valid_field(std::string_view value) const noexcept {
         return value.size() <= config_.max_field_bytes && detail::valid_utf8(value);
     }
@@ -221,9 +348,11 @@ private:
         }
 
         std::string line;
-        line.reserve(128U + config_.session_id.size() + event.size() +
+        line.reserve(160U + config_.session_id.size() + event.size() +
                      resource.size() + action.size());
-        line += "{\"timestamp_unix_ms\":";
+        line += "{\"sequence\":";
+        line += std::to_string(next_event_sequence_);
+        line += ",\"timestamp_unix_ms\":";
         line += std::to_string(detail::unix_time_ms());
         line += ",\"session_id\":";
         detail::append_json_string(line, config_.session_id);
@@ -241,14 +370,20 @@ private:
             return false;
         }
         audit_jsonl_ += line;
+        ++next_event_sequence_;
         ++audit_status_.events_recorded;
         return true;
     }
 
     AIPConfig config_;
+    std::shared_ptr<AIPAccessController> controller_owner_;
     AIPAccessController* controller_ = nullptr;
+    mutable std::mutex operation_mutex_;
     mutable std::mutex mutex_;
     AIPStatus status_ = AIPStatus::Inactive;
+    std::uint64_t policy_generation_ = 0;
+    std::vector<std::string> covered_surfaces_;
+    std::uint64_t next_event_sequence_ = 1;
     std::vector<AIPFinding> findings_;
     std::string audit_jsonl_;
     AIPAuditStatus audit_status_{};
