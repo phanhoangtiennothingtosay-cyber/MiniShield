@@ -83,7 +83,7 @@ public:
             accepted = false;
         }
 
-        const bool valid_receipt = accepted && receipt_is_valid(*receipt);
+        const bool valid_receipt = accepted && receipt_is_valid(receipt);
         if (!valid_receipt) {
             const bool blocked = controller_->block_session_confirmed();
             {
