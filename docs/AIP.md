@@ -44,15 +44,15 @@ public:
         };
     }
 
-    void block_session() noexcept override {
-        gateway_.deny_session();
-    }
-
     bool enforcement_is_active(
         std::string_view session_id,
         const ms::AIPEnforcementReceipt& receipt) const noexcept override {
         return gateway_.policy_generation(session_id) == receipt.policy_generation &&
                gateway_.decoy_policy_is_active(session_id);
+    }
+
+    void block_session(std::string_view session_id) noexcept override {
+        gateway_.deny_session(session_id);
     }
 
     void block_session(std::string_view session_id) noexcept override {
@@ -69,7 +69,7 @@ private:
 };
 ```
 
-The adapter must return a receipt with a nonzero policy generation and one or more unique, printable access-surface identifiers. AIP validates the receipt shape and then calls `enforcement_is_active(receipt)` to re-confirm that the exact generation remains active before recording enforcement.
+The adapter must return a receipt containing the exact `session_id`, a nonzero policy generation, and one or more unique, printable access-surface identifiers. AIP validates that the receipt belongs to the current session and then calls `enforcement_is_active(session_id, receipt)` to re-confirm that the exact generation remains active before recording enforcement.
 
 `AIPStatus::EnforcedOnDeclaredSurfaces` (also available through the compatibility alias `AIPStatus::Enforced`) means the host adapter attested that the returned policy generation is active on the listed surfaces. It is **not** proof that unknown APIs, subprocesses, direct filesystem access, other network clients, or any route outside those surfaces are blocked. The host must deny unregistered tools/routes at the actual trust boundary. A JSON prompt cannot do that.
 
