@@ -6,6 +6,7 @@
 #include <concepts>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -14,16 +15,29 @@
 namespace minishield {
 
 class ToggleBinding {
+private:
+    struct SharedState {
+        mutable std::mutex mutex;
+        bool bound = false;
+        std::function<void(bool)> on_change;
+    };
+
 public:
     ToggleBinding(Shield& shield, std::string_view id)
-        : shield_(&shield), id_(id), valid_(detail::valid_widget_id(id)) {}
+        : shield_(&shield), id_(id), valid_(detail::valid_widget_id(id)),
+          state_(std::make_shared<SharedState>()) {}
 
     [[nodiscard]] std::string_view id() const noexcept { return id_; }
     [[nodiscard]] bool valid() const noexcept { return valid_; }
-    [[nodiscard]] bool bound() const noexcept { return bound_; }
+
+    [[nodiscard]] bool bound() const noexcept {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return state_->bound;
+    }
 
     ToggleBinding& bind(property::ProtectionEnabled) noexcept {
-        bound_ = true;
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->bound = true;
         return *this;
     }
 
@@ -33,29 +47,43 @@ public:
         using Function = std::decay_t<Callback>;
         auto function = std::make_shared<Function>(
             std::forward<Callback>(callback));
-        on_change_ = [function](bool value) {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->on_change = [function](bool value) {
             std::invoke(*function, value);
         };
         return *this;
     }
 
-    // Read current Shield state when refreshing the external widget.
     [[nodiscard]] bool value() const noexcept {
-        return valid_ && bound_ && shield_->protection_enabled();
+        if (!valid_) return false;
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            if (!state_->bound) return false;
+        }
+        return shield_->protection_enabled();
     }
 
-    // Write a GUI state change back to the Shield.
     [[nodiscard]] UIResult set(bool value) const noexcept {
         if (!valid_) return {UIError::InvalidWidgetId};
-        if (!bound_) return {UIError::UnboundProperty};
+
+        std::function<void(bool)> callback;
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            if (!state_->bound) return {UIError::UnboundProperty};
+            callback = state_->on_change;
+        }
+
+        if (!shield_->initialized()) return {UIError::NotInitialized};
         if (!shield_->set_protection_enabled(value)) {
-            return {UIError::NotInitialized};
+            return value ? UIResult{UIError::NotInitialized}
+                         : UIResult{UIError::Unauthorized};
         }
 
         try {
-            if (on_change_) on_change_(value);
+            if (callback) callback(value);
         } catch (...) {
-            return {UIError::CallbackFailed};
+            // The Shield state transition has already committed.
+            return {UIError::CallbackFailedAfterCommit};
         }
         return {};
     }
@@ -64,8 +92,7 @@ private:
     Shield* shield_;
     std::string id_;
     bool valid_;
-    bool bound_ = false;
-    std::function<void(bool)> on_change_;
+    std::shared_ptr<SharedState> state_;
 };
 
 } // namespace minishield
