@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <mutex>
+#include <memory>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,6 +30,16 @@ public:
     explicit AIP(AIPAccessController& controller, AIPConfig config = {})
         : config_(std::move(config)), controller_(&controller) {}
 
+    // Shared ownership variant prevents a dangling controller during teardown.
+    explicit AIP(std::shared_ptr<AIPAccessController> controller,
+                 AIPConfig config = {})
+        : config_(std::move(config)), controller_owner_(std::move(controller)),
+          controller_(controller_owner_.get()) {
+        if (!controller_owner_) {
+            throw std::invalid_argument("AIP shared access controller must not be null");
+        }
+    }
+
     ~AIP() {
         try {
             (void)deactivate();
@@ -42,7 +54,10 @@ public:
     AIP& operator=(AIP&&) = delete;
 
     [[nodiscard]] AIPResult activate() {
-        std::lock_guard<std::mutex> operation_lock(operation_mutex_);
+        std::unique_lock<std::mutex> operation_lock(operation_mutex_, std::try_to_lock);
+        if (!operation_lock.owns_lock()) {
+            return {AIPError::OperationInProgress, status()};
+        }
         bool invalid_configuration = false;
 
         {
@@ -113,7 +128,10 @@ public:
     // may perform the block, but cannot claim confirmation without overriding
     // block_session_confirmed().
     AIPResult deactivate() {
-        std::lock_guard<std::mutex> operation_lock(operation_mutex_);
+        std::unique_lock<std::mutex> operation_lock(operation_mutex_, std::try_to_lock);
+        if (!operation_lock.owns_lock()) {
+            return {AIPError::OperationInProgress, status()};
+        }
         bool should_block = false;
 
         {
@@ -352,6 +370,7 @@ private:
     }
 
     AIPConfig config_;
+    std::shared_ptr<AIPAccessController> controller_owner_;
     AIPAccessController* controller_ = nullptr;
     mutable std::mutex operation_mutex_;
     mutable std::mutex mutex_;
