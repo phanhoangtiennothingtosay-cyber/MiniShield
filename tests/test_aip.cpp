@@ -185,7 +185,10 @@ int main() {
             return false;
         }
         void block_session() noexcept override { blocked = true; }
-        bool block_session_confirmed() noexcept override { return blocked; }
+        bool block_session_confirmed() noexcept override {
+            block_session();
+            return blocked;
+        }
         bool blocked = false;
     } stale_gate;
     ms::AIP stale_aip(stale_gate);
