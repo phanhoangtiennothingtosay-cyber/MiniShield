@@ -628,3 +628,15 @@ Disabling protection intentionally bypasses metadata validation and rate limitin
 The bridge provides no authentication or authorization. The host application must restrict who can invoke management actions and keep the `Shield` alive until all bindings and their callbacks have stopped.
 
 See [UI Bridge Integration Guide](UI_BRIDGE.md) for toolkit connection examples and lifecycle details.
+
+
+## v0.3.2 security hardening
+
+- `Shield::protect()` now initializes limiter, request guard and optional logger transactionally. Invalid or excessive configuration fails closed and can be corrected before retrying.
+- Runtime protection disable is denied by default. Applications must explicitly call `allow_runtime_disable()` before `protect()`; `set_protection_enabled(false)`, UI buttons and toggles all respect this gate.
+- Rate limiter and request guard enforce hard upper limits. A full client table returns the distinct `RateLimitResult::ClientCapacityReached`; capacity-rejected keys are summarized as a global log event rather than entering the per-client timeline.
+- Timeline eviction is LRU with O(1) lookup/eviction; the suspicion window is bounded. Log client keys escape control bytes and non-ASCII bytes as printable hex. Direct symlinks at the active log file path are rejected; the log parent directory must still be trusted and private.
+- UI binding handlers are snapshotted under a mutex and callback invocations are serialized per binding. A toggle callback failure after a committed state change returns `UIError::CallbackFailedAfterCommit`.
+- AIP enforcement now requires a scoped receipt containing a nonzero policy generation and the declared access surfaces. `EnforcedOnDeclaredSurfaces` is not a universal-isolation proof. Blocking must be confirmed through `block_session_confirmed()`; missing receipts and unconfirmed blocks fail closed.
+- AIP controller calls are made without the AIP state mutex; lifecycle re-entry/concurrency returns `OperationInProgress`. A shared-ownership controller constructor is available.
+- AIP audit JSONL includes a monotonic per-session sequence. Default session correlation IDs are unique within the process but are not authentication secrets. Invalid finding enums and undersized audit configurations are rejected.
