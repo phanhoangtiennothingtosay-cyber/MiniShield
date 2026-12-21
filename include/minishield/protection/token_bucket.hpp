@@ -1,6 +1,7 @@
 #pragma once
 
 #include "minishield/core/types.hpp"
+#include "minishield/core/config.hpp"
 
 #include <algorithm>
 #include <chrono>
