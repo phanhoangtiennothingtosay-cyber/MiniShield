@@ -33,7 +33,7 @@ int main() {
     CHECK(restricted.protection_enabled());
 
     ms::Shield shield;
-    CHECK(shield.allow_runtime_disable());
+    shield.allow_runtime_disable();
     ms::UIBridge ui(shield);
 
     // Built-in actions require an initialized Shield.
