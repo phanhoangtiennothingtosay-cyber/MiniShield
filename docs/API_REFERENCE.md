@@ -273,7 +273,7 @@ if (shield.allow("client-001")) {
 
 It uses the same per-client token bucket and consumes one token per call. It does not inspect payload size, header count, or target length.
 
-An empty client key, a key longer than the internal maximum (128 bytes by default), or an invalid rate-limit input is rejected, counted as invalid, and logged as `INVALID_REQUEST`. Ordinary bucket or client-capacity rejection is logged as `RATE_LIMITED`.
+An empty client key, a key longer than the internal maximum (128 bytes by default), or an invalid rate-limit input is rejected, counted as invalid, and logged as `INVALID_REQUEST`. Ordinary bucket rejection is logged as `RATE_LIMITED`; client-capacity pressure is logged as a global `CLIENT_CAPACITY_REACHED` event without creating a per-key timeline entry.
 
 ### `GuardResult inspect(const RequestMetadata& request) const noexcept`
 
@@ -535,7 +535,7 @@ private:
 };
 ```
 
-The adapter is illustrative and must be implemented by the host. It must control every route/tool the Agent can use, outlive the AIP object, and ensure `block_session()` fails closed. AIP reports `AIPStatus::Enforced` only after `enforce_decoy_only()` returns true. A JSON prompt cannot force an external model to comply.
+The adapter is implemented by the host. It returns an `AIPEnforcementReceipt` with a nonzero policy generation and identifiers for the access surfaces it controls. AIP then calls `enforcement_is_active(receipt)` before reporting `AIPStatus::EnforcedOnDeclaredSurfaces` (compatibility alias: `Enforced`). This is a host attestation scoped to those surfaces, not independent proof of unknown routes. The host must block unregistered paths at its actual Gateway/runtime/OS boundary. During teardown, `block_session_confirmed()` must confirm that the session is blocked; a false result is surfaced as `BlockUnconfirmed`. A JSON prompt cannot enforce access control.
 
 ### States and result
 
@@ -640,3 +640,13 @@ See [UI Bridge Integration Guide](UI_BRIDGE.md) for toolkit connection examples 
 - AIP enforcement now requires a scoped receipt containing a nonzero policy generation and the declared access surfaces. `EnforcedOnDeclaredSurfaces` is not a universal-isolation proof. Blocking must be confirmed through `block_session_confirmed()`; missing receipts and unconfirmed blocks fail closed.
 - AIP controller calls are made without the AIP state mutex; lifecycle re-entry/concurrency returns `OperationInProgress`. A shared-ownership controller constructor is available.
 - AIP audit JSONL includes a monotonic per-session sequence. Default session correlation IDs are unique within the process but are not authentication secrets. Invalid finding enums and undersized audit configurations are rejected.
+
+
+### v0.3.2 security and lifecycle notes
+
+- `RateLimitConfig`, `TokenBucket`, `RequestGuard`, and `IpTimeline` reject invalid or excessive limits rather than silently falling back to weaker defaults.
+- Current hard limits: 16,384 tracked clients, 1,024 bytes per client key, 1,000,000 maximum token capacity/refill values, 16 MiB payload, 1,024 headers, 64 KiB target, and a 60-second suspicion window.
+- `AIP::covered_access_surfaces()` and `AIP::policy_generation()` expose the current host-attested scope. The shared-pointer constructor owns the controller; the reference constructor remains borrowed and requires the controller to outlive AIP.
+- `AIP::deactivate()` returns `AIPResult`; inspect it rather than assuming shutdown blocked the session.
+- UI runtime disable requires `Shield::allow_runtime_disable()` before `protect()`. `UIError::Unauthorized` means a disable attempt was denied. `UIError::CallbackFailedAfterCommit` means a toggle's state changed but its callback threw.
+- LogWriter rejects a direct symlink at the active file path. The parent directory must remain private; standard C++ stream APIs do not eliminate parent-directory races or provide cross-process coordination.
