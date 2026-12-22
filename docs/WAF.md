@@ -251,7 +251,8 @@ ProxyTrustManager is a trust-boundary utility, not a network proxy. It does not
 listen on ports, forward traffic, terminate TLS, or establish tunnels. The mode
 is disabled by default. Configuration is bounded to 64 CIDR entries, 16
 forwarded hops, and a 2048-byte forwarding field, and becomes immutable after
-seal(). IPv4 and IPv6 literals are parsed numerically; DNS names, ports, zone
+seal(). Wildcard `/0` trusted networks are rejected to avoid accidentally
+trusting every possible peer; use explicit infrastructure CIDRs. IPv4 and IPv6 literals are parsed numerically; DNS names, ports, zone
 identifiers, obfuscated values, and bracketed address literals are not accepted.
 
 When the immediate peer is not trusted, the manager ignores the forwarding
