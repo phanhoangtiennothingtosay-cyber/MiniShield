@@ -225,3 +225,61 @@ policy, and lifecycle interfaces stabilize.
 - No automatic HTTP response generation; the host maps decisions to its own
   framework's response/stream actions.
 - Monitor behavior is a host policy choice and must be explicit.
+
+ 
+## Trusted proxy management
+
+```cpp
+#include <minishield/waf.hpp>
+namespace proxy = minishield::waf::proxy;
+
+proxy::ProxyTrustManager trust;
+if (!trust.add_trusted_proxy("10.20.0.0/16")) return 1;
+if (!trust.add_trusted_proxy("2001:db8:feed::/48")) return 2;
+if (!trust.set_forwarded_header_mode(proxy::ForwardedHeaderMode::XForwardedFor))
+    return 3;
+if (!trust.set_max_hops(8) || !trust.seal()) return 4;
+
+// remote_address comes from the accepted socket's transport peer.
+// forwarded_for and its count come from the host's parsed header collection.
+const auto client = trust.resolve(remote_address, x_forwarded_for, xff_field_count);
+if (!client) return 5; // Reject or fail closed.
+const auto rate_limit_key = client.client.to_string();
+```
+
+ProxyTrustManager is a trust-boundary utility, not a network proxy. It does not
+listen on ports, forward traffic, terminate TLS, or establish tunnels. The mode
+is disabled by default. Configuration is bounded to 64 CIDR entries, 16
+forwarded hops, and a 2048-byte forwarding field, and becomes immutable after
+seal(). IPv4 and IPv6 literals are parsed numerically; DNS names, ports, zone
+identifiers, obfuscated values, and bracketed address literals are not accepted.
+
+When the immediate peer is not trusted, the manager ignores the forwarding
+field without parsing it and returns the transport peer. When it is trusted
+and X-Forwarded-For mode is enabled, exactly one parsed field is required.
+The chain is traversed from right to left, skipping only configured trusted
+proxies and stopping at the first untrusted address. A malformed chain, duplicate
+field, missing field, excessive size/hops, or chain containing only trusted
+addresses returns an error; callers must not fall back to an untrusted forwarded
+value. Configure only proxy CIDRs under your control; do not trust a broad
+network merely because it is private.
+
+The resolved address is provenance-checked network metadata, not an
+authenticated user identity. Keep authentication state separate. Keep the
+returned string alive while using it as a non-owning request/client key.
+
+## HTTP message-framing checks
+
+The regular-header validator rejects duplicate Host and Content-Length fields,
+checks Host against the normalized request authority when both are supplied,
+parses Content-Length as bounded decimal digits, and compares it with the
+host-reported body length/state. Content-Length combined with Transfer-Encoding
+is rejected. HTTP/1.1 accepts only a single chunked Transfer-Encoding value;
+unsupported transfer codings are rejected. HTTP/2 and HTTP/3 accept TE only
+when its value is trailers, and existing connection-specific-header checks
+reject Transfer-Encoding.
+
+These checks complement, but do not replace, the host HTTP parser. The host
+must still reject ambiguous framing, enforce transfer-decoding limits, validate
+request-target/authority equivalence, and map parser errors to non-Allow WAF
+outcomes before dispatching application logic.
