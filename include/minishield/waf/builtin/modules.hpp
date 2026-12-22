@@ -200,8 +200,8 @@ public:
             if (h.value.size() > l.max_header_value_length)
                 return detail::reject(ReasonCode::HeaderTooLarge, 2003);
             if (detail::ascii_iequal(h.name, "host")) { ++host_count; host_value = h.value; }
-            else if (h.name == "content-length") { ++content_length_count; content_length_value = h.value; }
-            else if (h.name == "transfer-encoding") { ++transfer_encoding_count; transfer_encoding_value = h.value; }
+            else if (detail::ascii_iequal(h.name, "content-length")) { ++content_length_count; content_length_value = h.value; }
+            else if (detail::ascii_iequal(h.name, "transfer-encoding")) { ++transfer_encoding_count; transfer_encoding_value = h.value; }
             if ((r.version == HttpVersion::Http2 || r.version == HttpVersion::Http3) &&
                 h.name == "te" && !detail::ascii_iequal(detail::trim_ows(h.value), "trailers"))
                 return detail::reject(ReasonCode::InvalidTeHeader, 2015);
