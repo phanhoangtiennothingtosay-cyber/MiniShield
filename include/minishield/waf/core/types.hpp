@@ -17,7 +17,9 @@ enum class ReasonCode : std::uint16_t {
     SchemeTooLarge, AuthorityTooLarge, InvalidConnectSemantics,
     BodyIncomplete, BodyTruncated, BodySizeMismatch, ModuleException,
     ModuleReportedError, EngineUnavailable, EngineException, InvalidEngineDecision,
-    MissingScheme, MissingAuthority
+    MissingScheme, MissingAuthority, DuplicateHost, HostAuthorityMismatch,
+    DuplicateContentLength, InvalidContentLength, ContentLengthMismatch,
+    ConflictingMessageFraming, UnsupportedTransferEncoding, InvalidTeHeader
 };
 
 // Non-owning views. Referenced storage must remain alive and immutable until
