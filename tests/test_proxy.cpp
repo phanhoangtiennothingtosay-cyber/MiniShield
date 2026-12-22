@@ -14,7 +14,7 @@ void ip_tests(){
     CHECK(IpAddress::parse("::",ip));CHECK(ip.to_string()=="::");
     CHECK(IpAddress::parse("::ffff:192.0.2.1",ip));CHECK(ip.to_string()=="::ffff:c000:201");
     CHECK(!IpAddress::parse("2001:::1",ip));CHECK(!IpAddress::parse("fe80::1%eth0",ip));
-    ProxyTrustManager zero_route;CHECK(zero_route.add_trusted_proxy("0.0.0.0/0"));
+    ProxyTrustManager zero_route;CHECK(!zero_route.add_trusted_proxy("0.0.0.0/0"));CHECK(!zero_route.add_trusted_proxy("::/0"));CHECK(zero_route.add_trusted_proxy("10.0.0.0/8"));
     IpCidr cidr;CHECK(IpCidr::parse("10.20.30.99/24",cidr));
     CHECK(IpAddress::parse("10.20.30.1",ip));CHECK(cidr.contains(ip));
     CHECK(IpAddress::parse("10.20.31.1",ip));CHECK(!cidr.contains(ip));
