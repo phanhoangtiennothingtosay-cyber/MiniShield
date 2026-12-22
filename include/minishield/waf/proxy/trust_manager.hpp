@@ -33,7 +33,7 @@ public:
     }
     [[nodiscard]] bool add_trusted_proxy(std::string_view cidr_text) noexcept {
         if(sealed_||network_count_>=hard_max_trusted_proxy_networks)return false;IpCidr candidate;
-        if(!IpCidr::parse(cidr_text,candidate))return false;
+        if(!IpCidr::parse(cidr_text,candidate)||candidate.prefix==0)return false;
         for(std::size_t i=0;i<network_count_;++i)
             if(networks_[i].prefix==candidate.prefix&&networks_[i].network==candidate.network)return false;
         networks_[network_count_++]=candidate;return true;
