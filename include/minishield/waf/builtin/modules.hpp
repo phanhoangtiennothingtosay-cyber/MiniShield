@@ -1,6 +1,7 @@
 #pragma once
 #include "minishield/waf/core/module.hpp"
 #include <string_view>
+#include <limits>
 
 namespace minishield::waf {
 inline constexpr std::size_t hard_max_waf_method_length = 256;
@@ -46,6 +47,35 @@ namespace detail {
 }
 [[nodiscard]] inline ModuleResult error(ReasonCode r) noexcept {
     return ModuleResult{Action::Error, RiskLevel::Critical, 0, r};
+}
+[[nodiscard]] inline std::string_view trim_ows(std::string_view value) noexcept {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
+    return value;
+}
+[[nodiscard]] inline bool ascii_iequal(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        auto x = static_cast<unsigned char>(a[i]), y = static_cast<unsigned char>(b[i]);
+        if (x >= 'A' && x <= 'Z') x = static_cast<unsigned char>(x + ('a' - 'A'));
+        if (y >= 'A' && y <= 'Z') y = static_cast<unsigned char>(y + ('a' - 'A'));
+        if (x != y) return false;
+    }
+    return true;
+}
+[[nodiscard]] inline bool parse_content_length(std::string_view value, std::size_t& output) noexcept {
+    value = trim_ows(value);
+    if (value.empty()) return false;
+    std::size_t parsed = 0;
+    for (const char raw : value) {
+        const auto ch = static_cast<unsigned char>(raw);
+        if (ch < '0' || ch > '9') return false;
+        const auto digit = static_cast<std::size_t>(ch - '0');
+        if (parsed > (std::numeric_limits<std::size_t>::max() - digit) / 10U) return false;
+        parsed = parsed * 10U + digit;
+    }
+    output = parsed;
+    return true;
 }
 } // namespace detail
 
@@ -162,11 +192,19 @@ public:
             return detail::reject(ReasonCode::TooManyHeaders, 2001);
 
         std::size_t total = 0;
+        std::size_t host_count = 0, content_length_count = 0, transfer_encoding_count = 0;
+        std::string_view host_value, content_length_value, transfer_encoding_value;
         for (const auto& h : r.headers) {
             if (h.name.empty() || h.name.size() > l.max_header_name_length)
                 return detail::reject(ReasonCode::HeaderNameInvalid, 2002);
             if (h.value.size() > l.max_header_value_length)
                 return detail::reject(ReasonCode::HeaderTooLarge, 2003);
+            if (detail::ascii_iequal(h.name, "host")) { ++host_count; host_value = h.value; }
+            else if (h.name == "content-length") { ++content_length_count; content_length_value = h.value; }
+            else if (h.name == "transfer-encoding") { ++transfer_encoding_count; transfer_encoding_value = h.value; }
+            if ((r.version == HttpVersion::Http2 || r.version == HttpVersion::Http3) &&
+                h.name == "te" && !detail::ascii_iequal(detail::trim_ows(h.value), "trailers"))
+                return detail::reject(ReasonCode::InvalidTeHeader, 2015);
             if (total > l.max_total_header_bytes ||
                 h.name.size() > l.max_total_header_bytes - total)
                 return detail::reject(ReasonCode::HeaderTooLarge, 2004);
@@ -191,6 +229,30 @@ public:
                 if ((ch < 0x20U && ch != 0x09U) || ch == 0x7FU)
                     return detail::reject(ReasonCode::HeaderValueInvalid, 2010);
             }
+        }
+        if (host_count > 1) return detail::reject(ReasonCode::DuplicateHost, 2011);
+        if (host_count == 1 && !r.authority.empty() &&
+            !detail::ascii_iequal(detail::trim_ows(host_value), r.authority))
+            return detail::reject(ReasonCode::HostAuthorityMismatch, 2012);
+        if (content_length_count > 1)
+            return detail::reject(ReasonCode::DuplicateContentLength, 2013);
+        if (transfer_encoding_count > 1)
+            return detail::reject(ReasonCode::UnsupportedTransferEncoding, 2014);
+        if (content_length_count != 0 && transfer_encoding_count != 0)
+            return detail::reject(ReasonCode::ConflictingMessageFraming, 2015);
+        if (transfer_encoding_count != 0) {
+            if (r.version != HttpVersion::Http11 ||
+                !detail::ascii_iequal(detail::trim_ows(transfer_encoding_value), "chunked"))
+                return detail::reject(ReasonCode::UnsupportedTransferEncoding, 2016);
+        }
+        if (content_length_count != 0) {
+            std::size_t declared_length = 0;
+            if (!detail::parse_content_length(content_length_value, declared_length))
+                return detail::reject(ReasonCode::InvalidContentLength, 2017);
+            if (declared_length > l.max_body_bytes || r.body.total_bytes_seen > declared_length ||
+                (r.body.state == BodyState::Complete && r.body.total_bytes_seen != declared_length) ||
+                (r.body.state == BodyState::Absent && declared_length != 0))
+                return detail::reject(ReasonCode::ContentLengthMismatch, 2018);
         }
         return {};
     }
