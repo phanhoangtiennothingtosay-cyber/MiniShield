@@ -40,10 +40,18 @@ semantics not represented by this foundation, including pseudo-header ordering,
 duplicate pseudo-header rejection, framing consistency, and protocol-specific
 connection/stream errors.
 
-HTTP/2 client-initiated request stream IDs are nonzero odd stream IDs.
+HTTP/2 client-initiated request stream IDs are nonzero odd stream IDs; even IDs
+are server-initiated streams and are not accepted as inbound request streams.
 HTTP/3 client-initiated bidirectional request stream IDs are 0, 4, 8, ...;
 stream ID zero is valid. These checks are metadata sanity checks, not QUIC or
 HTTP/2 wire-protocol implementations.
+
+For CONNECT, the host maps the :protocol pseudo-header to RequestView::protocol.
+Classic HTTP/2/3 CONNECT carries :authority without :scheme or :path. Extended
+CONNECT carries :protocol together with :scheme, :authority, and :path. HTTP/1.1
+CONNECT continues to use a non-empty authority-form request target. The host
+parser remains responsible for checking the negotiated extended-CONNECT setting
+and all protocol-specific pseudo-header rules.
 
 ## Request lifetime and identity
 
@@ -61,12 +69,22 @@ client identity.
 
 | Field | Default |
 |---|---:|
+| max_method_length | 32 bytes |
+| max_scheme_length | 16 bytes |
+| max_authority_length | 1024 bytes |
+| max_protocol_length | 64 bytes |
 | max_header_count | 64 |
 | max_header_name_length | 256 bytes |
 | max_header_value_length | 8192 bytes |
 | max_total_header_bytes | 65536 bytes |
 | max_target_length | 8192 bytes |
 | max_body_bytes | 1048576 bytes |
+
+The implementation hard-caps method length at 256 bytes, scheme at 64 bytes,
+authority at 4096 bytes, protocol at 128 bytes, header count at the existing
+MiniShield hard limit, target length at 64 KiB, and body size at 16 MiB. The
+module registry is capped at 64 modules; module IDs are at most 128 ASCII
+letters, digits, dots, underscores, or hyphens.
 
 Limits are checked before deeper module work. Header and body byte counts refer
 to the decoded representation supplied by the host. The host must separately
@@ -98,13 +116,13 @@ Implement IModule with:
 
 - A stable, non-empty module ID whose storage outlives the module.
 - required() returning true unless the module is intentionally optional.
-- Bounded CPU and memory work in inspect().
+- Bounded CPU and memory work in inspect(); the interface cannot preempt or sandbox native extension code.
 - No retained RequestView, span, or string_view data after inspect() returns.
 - No mutation of the global registry or policy during request inspection.
 - Thread-safe immutable behavior after registration.
 
-Register, replace, or remove modules only during configuration, before
-initialize(). The registry is sealed during initialization and immutable while
+Register or replace modules only during configuration, before
+initialize(). The registry accepts at most 64 modules and bounds module ID length. The registry is sealed during initialization and immutable while
 workers run. A required module exception becomes Error. An optional module
 exception becomes Monitor, never Allow. A module that explicitly returns Error
 still causes Error regardless of whether it is optional.

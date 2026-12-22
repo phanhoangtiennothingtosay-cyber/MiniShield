@@ -11,9 +11,10 @@ enum class Action : std::uint8_t { Allow, Monitor, Reject, Pending, Error };
 enum class RiskLevel : std::uint8_t { Low, Medium, High, Critical };
 enum class ReasonCode : std::uint16_t {
     None, ParserNotValidated, UnknownProtocol, InvalidStream, StreamReset,
-    MissingMethod, MissingTarget, InvalidMethod, TooManyHeaders,
+    MissingMethod, MethodTooLarge, MissingTarget, InvalidMethod, TooManyHeaders,
     HeaderNameInvalid, HeaderNameNotLowercase, HeaderValueInvalid,
     HeaderTooLarge, ConnectionHeaderForbidden, TargetTooLarge, PayloadTooLarge,
+    SchemeTooLarge, AuthorityTooLarge, InvalidConnectSemantics,
     BodyIncomplete, BodyTruncated, BodySizeMismatch, ModuleException,
     ModuleReportedError, EngineUnavailable, EngineException, InvalidEngineDecision
 };
@@ -35,7 +36,7 @@ struct BodyView {
 };
 struct RequestView {
     HttpVersion version = HttpVersion::Unknown;
-    std::string_view method, scheme, authority, target;
+    std::string_view method, scheme, authority, target, protocol;
     std::span<const HeaderView> headers;
     BodyView body;
     ClientIdentity client;
@@ -43,6 +44,10 @@ struct RequestView {
     bool parser_validated = false;
 };
 struct WafLimits {
+    std::size_t max_method_length = 32;
+    std::size_t max_scheme_length = 16;
+    std::size_t max_authority_length = 1024;
+    std::size_t max_protocol_length = 64;
     std::size_t max_header_count = 64;
     std::size_t max_header_name_length = 256;
     std::size_t max_header_value_length = 8192;

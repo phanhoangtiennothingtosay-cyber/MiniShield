@@ -6,13 +6,14 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 int failures = 0;
 #define CHECK(condition) do { \
     if (!(condition)) { \
         std::cerr << "FAIL: " << __FILE__ << ':' << __LINE__ \
-                  << ": " #condition "\\n"; \
+                  << ": " #condition << '\n'; \
         ++failures; \
     } \
 } while (false)
@@ -31,6 +32,19 @@ public:
 private:
     std::string_view id_;
     bool required_;
+};
+
+class DynamicIdModule final : public minishield::waf::IModule {
+public:
+    explicit DynamicIdModule(std::string id) : id_(std::move(id)) {}
+    [[nodiscard]] std::string_view id() const noexcept override { return id_; }
+    [[nodiscard]] minishield::waf::ModuleResult inspect(
+        const minishield::waf::RequestView&,
+        const minishield::waf::InspectionContext&) const override {
+        return {};
+    }
+private:
+    std::string id_;
 };
 
 class FixedRejectModule final : public minishield::waf::IModule {
@@ -64,6 +78,21 @@ public:
     }
 private:
     bool ready_ = false;
+};
+
+class InvalidDecisionEngine final : public minishield::waf::IWafEngine {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override {
+        return "test.invalid-engine";
+    }
+    [[nodiscard]] bool initialize() override { return true; }
+    void shutdown() noexcept override {}
+    [[nodiscard]] minishield::waf::Decision inspect(
+        const minishield::waf::RequestView&) const override {
+        using namespace minishield::waf;
+        return Decision{static_cast<Action>(255), RiskLevel::Low, 0,
+                        ReasonCode::None, "test.invalid-engine"};
+    }
 };
 
 minishield::waf::RequestView make_request(
@@ -102,17 +131,23 @@ void test_protocol_adapters() {
     CHECK(h2_missing_decode.error == AdapterError::HeadersNotDecoded);
     CHECK(static_cast<bool>(Http2Adapter::adapt(HostParsedRequest{h2, true})));
 
+    h2.stream.id = 0;
+    CHECK(Http2Adapter::adapt(HostParsedRequest{h2, true}).error ==
+          AdapterError::InvalidStream);
+    h2.stream.id = 2; // Server-initiated streams are not request streams here.
+    CHECK(Http2Adapter::adapt(HostParsedRequest{h2, true}).error ==
+          AdapterError::InvalidStream);
+    h2.stream.id = 3;
+    CHECK(static_cast<bool>(Http2Adapter::adapt(HostParsedRequest{h2, true})));
+
     auto h3 = make_request(HttpVersion::Http3, headers);
     auto h3_result = Http3Adapter::adapt(HostParsedRequest{h3, true});
     CHECK(static_cast<bool>(h3_result));
     CHECK(h3_result.request.stream.id == 0); // Valid HTTP/3 request stream.
-
-    h2.stream.id = 0;
-    CHECK(Http2Adapter::adapt(HostParsedRequest{h2, true}).error ==
-          AdapterError::InvalidStream);
     h3.stream.id = 1;
     CHECK(Http3Adapter::adapt(HostParsedRequest{h3, true}).error ==
           AdapterError::InvalidStream);
+
     h1.parser_validated = false;
     CHECK(Http11Adapter::adapt(HostParsedRequest{h1, false}).error ==
           AdapterError::ParserNotValidated);
@@ -151,6 +186,34 @@ void test_builtin_waf_decisions() {
     auto h2 = make_request(HttpVersion::Http2, uppercase_h2);
     CHECK(engine.inspect(h2).action == Action::Reject);
 
+    const std::string long_method(33, 'A');
+    valid = make_request();
+    valid.method = long_method;
+    CHECK(engine.inspect(valid).action == Action::Reject);
+
+    const std::string long_authority(1025, 'a');
+    valid = make_request();
+    valid.authority = long_authority;
+    CHECK(engine.inspect(valid).action == Action::Reject);
+
+    std::array<HeaderView, 65> too_many_headers{};
+    valid = make_request(HttpVersion::Http11, too_many_headers);
+    CHECK(engine.inspect(valid).action == Action::Reject);
+
+    // Classic CONNECT over HTTP/2 has :authority but no :scheme or :path.
+    auto connect = make_request(HttpVersion::Http2);
+    connect.method = "CONNECT";
+    connect.scheme = {};
+    connect.authority = "example.test:443";
+    connect.target = {};
+    CHECK(engine.inspect(connect).action == Action::Allow);
+
+    // Extended CONNECT retains :scheme, :authority, :path and :protocol.
+    connect.scheme = "https";
+    connect.target = "/chat";
+    connect.protocol = "websocket";
+    CHECK(engine.inspect(connect).action == Action::Allow);
+
     CHECK(!engine.add_module(std::make_shared<ThrowingModule>("late.module")));
     engine.shutdown();
 }
@@ -159,6 +222,15 @@ void test_module_registry_and_failure_policy() {
     using namespace minishield::waf;
     const std::array<HeaderView, 1> headers{{{"host", "example.test"}}};
     const auto request = make_request(HttpVersion::Http11, headers);
+
+    ModuleRegistry capped_registry;
+    CHECK(!capped_registry.add(std::make_shared<DynamicIdModule>("bad/module")));
+    for (std::size_t i = 0; i < hard_max_waf_modules; ++i) {
+        CHECK(capped_registry.add(std::make_shared<DynamicIdModule>(
+            "custom.module." + std::to_string(i))));
+    }
+    CHECK(capped_registry.modules().size() == hard_max_waf_modules);
+    CHECK(!capped_registry.add(std::make_shared<DynamicIdModule>("overflow.module")));
 
     BuiltinWafEngine required_engine;
     CHECK(required_engine.add_module(
@@ -194,8 +266,9 @@ void test_module_registry_and_failure_policy() {
 
 void test_custom_engine_and_fail_closed_lifecycle() {
     using namespace minishield::waf;
-    WafFirewall firewall;
     const RequestView request = make_request();
+
+    WafFirewall firewall;
     CHECK(firewall.inspect(request).action == Action::Error);
     CHECK(firewall.use_engine(std::make_unique<RejectingEngine>()));
     CHECK(firewall.initialize());
@@ -203,6 +276,14 @@ void test_custom_engine_and_fail_closed_lifecycle() {
     CHECK(!firewall.use_engine(std::make_unique<RejectingEngine>()));
     firewall.shutdown();
     CHECK(firewall.inspect(request).action == Action::Error);
+
+    WafFirewall invalid_firewall;
+    CHECK(invalid_firewall.use_engine(std::make_unique<InvalidDecisionEngine>()));
+    CHECK(invalid_firewall.initialize());
+    const auto invalid = invalid_firewall.inspect(request);
+    CHECK(invalid.action == Action::Error);
+    CHECK(invalid.reason == ReasonCode::InvalidEngineDecision);
+    invalid_firewall.shutdown();
 }
 } // namespace
 
@@ -215,6 +296,6 @@ int main() {
         std::cerr << "MiniShield WAF tests failed: " << failures << '\\n';
         return 1;
     }
-    std::cout << "MiniShield WAF tests passed\\n";
+    std::cout << "MiniShield WAF tests passed\n";
     return 0;
 }

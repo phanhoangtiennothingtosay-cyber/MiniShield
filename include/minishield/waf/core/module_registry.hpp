@@ -7,12 +7,27 @@
 #include <vector>
 
 namespace minishield::waf {
+inline constexpr std::size_t hard_max_waf_modules = 64;
+inline constexpr std::size_t hard_max_module_id_length = 128;
+
+[[nodiscard]] inline bool valid_module_id(std::string_view id) noexcept {
+    if (id.empty() || id.size() > hard_max_module_id_length) return false;
+    for (const unsigned char ch : id) {
+        const bool valid =
+            (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_';
+        if (!valid) return false;
+    }
+    return true;
+}
+
 // Configuration-time registry. Seal before starting workers; afterward the
 // module set is immutable for concurrent inspection.
 class ModuleRegistry {
 public:
     [[nodiscard]] bool add(std::shared_ptr<const IModule> module) {
-        if (sealed_ || !module || module->id().empty()) return false;
+        if (sealed_ || !module || modules_.size() >= hard_max_waf_modules ||
+            !valid_module_id(module->id())) return false;
         for (const auto& current : modules_) {
             if (current->id() == module->id()) return false;
         }
@@ -23,7 +38,8 @@ public:
 
     [[nodiscard]] bool replace(
         std::string_view old_id, std::shared_ptr<const IModule> replacement) {
-        if (sealed_ || !replacement || replacement->id().empty()) return false;
+        if (sealed_ || !valid_module_id(old_id) || !replacement ||
+            !valid_module_id(replacement->id())) return false;
         std::size_t target = modules_.size();
         for (std::size_t i = 0; i < modules_.size(); ++i) {
             if (modules_[i]->id() == old_id) target = i;

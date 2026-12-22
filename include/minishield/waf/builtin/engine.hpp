@@ -68,9 +68,14 @@ public:
         }
         return decision;
     }
+
 private:
     [[nodiscard]] bool valid_limits() const noexcept {
-        return limits_.max_header_count <= hard_max_header_count &&
+        return limits_.max_method_length <= hard_max_waf_method_length &&
+               limits_.max_scheme_length <= hard_max_waf_scheme_length &&
+               limits_.max_authority_length <= hard_max_waf_authority_length &&
+               limits_.max_protocol_length <= hard_max_waf_protocol_length &&
+               limits_.max_header_count <= hard_max_header_count &&
                limits_.max_header_name_length <= hard_max_payload_size &&
                limits_.max_header_value_length <= hard_max_payload_size &&
                limits_.max_total_header_bytes <= hard_max_payload_size &&
@@ -79,6 +84,7 @@ private:
                limits_.max_target_length <= hard_max_target_length &&
                limits_.max_body_bytes <= hard_max_payload_size;
     }
+
     WafLimits limits_;
     ModuleRegistry registry_;
     std::atomic<bool> ready_{false};

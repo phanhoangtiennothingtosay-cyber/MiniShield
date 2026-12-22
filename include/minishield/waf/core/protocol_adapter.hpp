@@ -26,7 +26,8 @@ struct AdaptResult {
         if (!host.headers_decoded) return AdaptResult{{}, AdapterError::HeadersNotDecoded};
         if (!r.stream.multiplexed || !r.stream.request_stream)
             return AdaptResult{{}, AdapterError::InvalidStream};
-        if (expected == HttpVersion::Http2 && r.stream.id == 0)
+        if (expected == HttpVersion::Http2 &&
+            (r.stream.id == 0 || (r.stream.id % 2U) == 0U))
             return AdaptResult{{}, AdapterError::InvalidStream};
         if (expected == HttpVersion::Http3 && r.stream.id % 4U != 0U)
             return AdaptResult{{}, AdapterError::InvalidStream};
