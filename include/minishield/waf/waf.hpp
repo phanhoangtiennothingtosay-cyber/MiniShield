@@ -10,6 +10,7 @@
 #include "minishield/waf/core/policy.hpp"
 #include "minishield/waf/core/protocol_adapter.hpp"
 #include "minishield/waf/core/types.hpp"
+#include "minishield/waf/proxy.hpp"
 #include <atomic>
 #include <memory>
 #include <utility>
