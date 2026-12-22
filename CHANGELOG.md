@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.0] - Development
+
+### Added
+- Introduce an additive WAF foundation while retaining the v0.3.2 Shield, Rate Limiter, Logging, UI Bridge, and AIP APIs.
+- Add a bounded, non-owning RequestView contract and host-adapter contracts for HTTP/1.1, HTTP/2, and HTTP/3.
+- Add a module interface, configuration-time registry, deterministic policy combiner, and fail-closed built-in engine lifecycle.
+- Add built-in request-structure and regular-header validation modules.
+- Support custom module registration/replacement and complete custom engine replacement before initialization.
+- Add WAF contract tests and a dedicated integration guide.
+
+### Compatibility
+- Keep the legacy Core Protection, Rate Limiter, Logging, UI Bridge, and AIP implementations unchanged.
+- Defer Fluent DSL until the WAF module and policy interfaces stabilize.
+
+### Scope and limitations
+- Protocol adapters consume host-parsed requests; MiniShield does not implement HTTP wire parsing, TCP, TLS, QUIC, HPACK, or QPACK.
+- SQLi, XSS, path traversal, multipart, file upload, and resumable streaming inspection are not yet implemented in this development foundation.
+- This development entry is not a final v0.4.0 release declaration.
+
+
 ## [0.3.2] - Unreleased
 
 ### Security

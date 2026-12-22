@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(MiniShield
-    VERSION 0.3.2
+    VERSION 0.4.0
     DESCRIPTION "A minimal, zero-dependency C++20 request protection library"
     LANGUAGES CXX
 )
@@ -33,6 +33,9 @@ if(MINISHIELD_BUILD_TESTS)
 
     add_executable(minishield_ui_tests tests/test_ui.cpp)
     target_link_libraries(minishield_ui_tests PRIVATE MiniShield Threads::Threads)
+
+    add_executable(minishield_waf_tests tests/test_waf.cpp)
+    target_link_libraries(minishield_waf_tests PRIVATE MiniShield Threads::Threads)
 
     add_executable(minishield_load_10k_tests tests/test_load_10k.cpp)
     target_link_libraries(minishield_load_10k_tests PRIVATE MiniShield Threads::Threads)
@@ -91,7 +94,8 @@ if(MINISHIELD_BUILD_TESTS)
                 foreach(test_target IN ITEMS
                         minishield_tests
                         minishield_aip_tests
-                        minishield_ui_tests)
+                        minishield_ui_tests
+                        minishield_waf_tests)
                     target_compile_options(${test_target} PRIVATE
                         -fsanitize=thread -fno-omit-frame-pointer -g
                     )
@@ -114,6 +118,7 @@ if(MINISHIELD_BUILD_TESTS)
     add_test(NAME MiniShieldTests COMMAND minishield_tests)
     add_test(NAME MiniShieldAIPTests COMMAND minishield_aip_tests)
     add_test(NAME MiniShieldUITests COMMAND minishield_ui_tests)
+    add_test(NAME MiniShieldWAFTests COMMAND minishield_waf_tests)
     add_test(NAME MiniShieldLoad10kTests COMMAND minishield_load_10k_tests)
 
     if(UNIX)

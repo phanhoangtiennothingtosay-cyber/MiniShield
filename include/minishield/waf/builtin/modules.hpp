@@ -1,0 +1,120 @@
+#pragma once
+#include "minishield/waf/core/module.hpp"
+#include <string_view>
+
+namespace minishield::waf {
+namespace detail {
+[[nodiscard]] inline bool is_token_char(unsigned char ch) noexcept {
+    if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+        (ch >= 'a' && ch <= 'z')) return true;
+    switch (ch) {
+        case '!': case '#': case '$': case '%': case '&':
+        case '*': case '+': case '-': case '.': case '^':
+        case '_': case '|': case '~': case 0x27: case 0x60: return true;
+        default: return false;
+    }
+}
+[[nodiscard]] inline bool is_lowercase_ascii(std::string_view s) noexcept {
+    for (const unsigned char ch : s) if (ch >= 'A' && ch <= 'Z') return false;
+    return true;
+}
+[[nodiscard]] inline bool is_forbidden_connection_header(std::string_view n) noexcept {
+    return n == "connection" || n == "keep-alive" || n == "proxy-connection" ||
+           n == "transfer-encoding" || n == "upgrade";
+}
+[[nodiscard]] inline ModuleResult reject(ReasonCode r, std::uint32_t id,
+    RiskLevel risk = RiskLevel::High) noexcept {
+    return ModuleResult{Action::Reject, risk, id, r};
+}
+[[nodiscard]] inline ModuleResult error(ReasonCode r) noexcept {
+    return ModuleResult{Action::Error, RiskLevel::Critical, 0, r};
+}
+} // namespace detail
+
+class RequestGuardModule final : public IModule {
+public:
+    [[nodiscard]] std::string_view id() const noexcept override { return "builtin.request-guard"; }
+    [[nodiscard]] ModuleResult inspect(const RequestView& r,
+        const InspectionContext& c) const override {
+        const auto& l = c.limits;
+        if (!r.parser_validated) return detail::error(ReasonCode::ParserNotValidated);
+        if (r.version == HttpVersion::Unknown) return detail::error(ReasonCode::UnknownProtocol);
+        if (r.stream.reset) return detail::error(ReasonCode::StreamReset);
+        if (r.version == HttpVersion::Http11 &&
+            (r.stream.multiplexed || r.stream.id != 0))
+            return detail::error(ReasonCode::InvalidStream);
+        if (r.version == HttpVersion::Http2 &&
+            (!r.stream.multiplexed || !r.stream.request_stream || r.stream.id == 0))
+            return detail::error(ReasonCode::InvalidStream);
+        if (r.version == HttpVersion::Http3 &&
+            (!r.stream.multiplexed || !r.stream.request_stream || r.stream.id % 4U != 0U))
+            return detail::error(ReasonCode::InvalidStream);
+        if (r.method.empty()) return detail::reject(ReasonCode::MissingMethod, 1001);
+        for (const unsigned char ch : r.method)
+            if (!detail::is_token_char(ch)) return detail::reject(ReasonCode::InvalidMethod, 1002);
+        if (r.target.empty()) return detail::reject(ReasonCode::MissingTarget, 1003);
+        if (r.target.size() > l.max_target_length)
+            return detail::reject(ReasonCode::TargetTooLarge, 1004);
+        if (r.headers.size() > l.max_header_count)
+            return detail::reject(ReasonCode::TooManyHeaders, 1005);
+        if (r.body.bytes.size() > r.body.total_bytes_seen)
+            return detail::error(ReasonCode::BodySizeMismatch);
+        if (r.body.total_bytes_seen > l.max_body_bytes)
+            return detail::reject(ReasonCode::PayloadTooLarge, 1006);
+        switch (r.body.state) {
+            case BodyState::Absent:
+                if (!r.body.bytes.empty() || r.body.total_bytes_seen != 0)
+                    return detail::error(ReasonCode::BodySizeMismatch);
+                break;
+            case BodyState::Streaming:
+                return ModuleResult{Action::Pending, RiskLevel::Medium, 1007,
+                                    ReasonCode::BodyIncomplete};
+            case BodyState::Complete:
+                if (r.body.bytes.size() != r.body.total_bytes_seen)
+                    return detail::error(ReasonCode::BodySizeMismatch);
+                break;
+            case BodyState::Truncated:
+                return detail::error(ReasonCode::BodyTruncated);
+        }
+        return {};
+    }
+};
+
+class HeaderValidationModule final : public IModule {
+public:
+    [[nodiscard]] std::string_view id() const noexcept override { return "builtin.header-validation"; }
+    [[nodiscard]] ModuleResult inspect(const RequestView& r,
+        const InspectionContext& c) const override {
+        const auto& l = c.limits;
+        std::size_t total = 0;
+        for (const auto& h : r.headers) {
+            if (h.name.empty() || h.name.size() > l.max_header_name_length)
+                return detail::reject(ReasonCode::HeaderNameInvalid, 2001);
+            if (h.value.size() > l.max_header_value_length)
+                return detail::reject(ReasonCode::HeaderTooLarge, 2002);
+            if (total > l.max_total_header_bytes ||
+                h.name.size() > l.max_total_header_bytes - total)
+                return detail::reject(ReasonCode::HeaderTooLarge, 2003);
+            total += h.name.size();
+            if (h.value.size() > l.max_total_header_bytes - total)
+                return detail::reject(ReasonCode::HeaderTooLarge, 2004);
+            total += h.value.size();
+            if (h.name.front() == ':')
+                return detail::reject(ReasonCode::HeaderNameInvalid, 2005);
+            for (const unsigned char ch : h.name)
+                if (!detail::is_token_char(ch))
+                    return detail::reject(ReasonCode::HeaderNameInvalid, 2006);
+            if ((r.version == HttpVersion::Http2 || r.version == HttpVersion::Http3) &&
+                !detail::is_lowercase_ascii(h.name))
+                return detail::reject(ReasonCode::HeaderNameNotLowercase, 2007);
+            if ((r.version == HttpVersion::Http2 || r.version == HttpVersion::Http3) &&
+                detail::is_forbidden_connection_header(h.name))
+                return detail::reject(ReasonCode::ConnectionHeaderForbidden, 2008);
+            for (const unsigned char ch : h.value)
+                if ((ch < 0x20U && ch != 0x09U) || ch == 0x7FU)
+                    return detail::reject(ReasonCode::HeaderValueInvalid, 2009);
+        }
+        return {};
+    }
+};
+} // namespace minishield::waf
