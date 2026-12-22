@@ -46,6 +46,8 @@ HTTP/3 client-initiated bidirectional request stream IDs are 0, 4, 8, ...;
 stream ID zero is valid. These checks are metadata sanity checks, not QUIC or
 HTTP/2 wire-protocol implementations.
 
+For ordinary HTTP/2 and HTTP/3 requests, RequestGuard also requires a
+non-empty effective scheme and authority in the normalized RequestView.
 For CONNECT, the host maps the :protocol pseudo-header to RequestView::protocol.
 Classic HTTP/2/3 CONNECT carries :authority without :scheme or :path. Extended
 CONNECT carries :protocol together with :scheme, :authority, and :path. HTTP/1.1

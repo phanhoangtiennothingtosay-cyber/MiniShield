@@ -97,6 +97,13 @@ public:
         }
 
         const bool connect = r.method == "CONNECT";
+        const bool multiplexed_http =
+            r.version == HttpVersion::Http2 || r.version == HttpVersion::Http3;
+        if (multiplexed_http && !connect && r.scheme.empty())
+            return detail::reject(ReasonCode::MissingScheme, 1017);
+        if (multiplexed_http && r.authority.empty())
+            return detail::reject(ReasonCode::MissingAuthority, 1018);
+
         if (!connect && !r.protocol.empty())
             return detail::reject(ReasonCode::InvalidConnectSemantics, 1009);
         if (connect && r.version != HttpVersion::Http11) {

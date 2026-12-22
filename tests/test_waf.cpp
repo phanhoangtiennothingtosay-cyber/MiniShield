@@ -198,6 +198,20 @@ void test_builtin_waf_decisions() {
     auto h2 = make_request(HttpVersion::Http2, uppercase_h2);
     CHECK(engine.inspect(h2).action == Action::Reject);
 
+    auto malformed_h2 = make_request(HttpVersion::Http2);
+    malformed_h2.scheme = {};
+    CHECK(engine.inspect(malformed_h2).reason == ReasonCode::MissingScheme);
+    malformed_h2 = make_request(HttpVersion::Http2);
+    malformed_h2.authority = {};
+    CHECK(engine.inspect(malformed_h2).reason == ReasonCode::MissingAuthority);
+
+    auto malformed_h3 = make_request(HttpVersion::Http3);
+    malformed_h3.scheme = {};
+    CHECK(engine.inspect(malformed_h3).reason == ReasonCode::MissingScheme);
+    malformed_h3 = make_request(HttpVersion::Http3);
+    malformed_h3.authority = {};
+    CHECK(engine.inspect(malformed_h3).reason == ReasonCode::MissingAuthority);
+
     const std::string long_method(33, 'A');
     valid = make_request();
     valid.method = long_method;
