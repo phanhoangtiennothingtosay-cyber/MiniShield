@@ -10,3 +10,4 @@
 #include "minishield/logging/log_writer.hpp"
 #include "minishield/logging/event_logger.hpp"
 #include "minishield/shield.hpp"
+#include "minishield/waf.hpp"

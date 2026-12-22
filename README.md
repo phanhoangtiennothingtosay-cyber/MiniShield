@@ -1,4 +1,4 @@
-# MiniShield v0.3.2
+# MiniShield v0.4.0 (development)
 
 **MiniShield** is a small, header-only C++20 library for application-level request admission control and host-integrated agent intervention support.
 
@@ -9,6 +9,7 @@
 - Thread-safe logging status counters and same-process path-level writer coordination.
 - Optional AIP templates, in-memory synthetic decoy resources, bounded JSONL audit, and findings handoff.
 - Framework-neutral UI Bridge for connecting user-built GUI widgets to MiniShield actions, callbacks, and state.
+- Initial Built-in WAF foundation with HTTP/1.1, HTTP/2, and HTTP/3 host-adapter contracts, module registry, policy engine, custom engine replacement, and optional Shield audit integration.
 
 > **Scope:** MiniShield is an application-layer building block, not a complete DDoS mitigation system. AIP prompt templates are cooperative instructions and cannot control an external AI by themselves. The default AIP activation prepares a local decoy only; host enforcement is reported only for access surfaces explicitly attested by the host adapter. This receipt does not prove that routes outside the host-controlled boundary are blocked. MiniShield does not provide sockets, protocol parsing, connection management, distributed rate limiting, upstream network mitigation, or a GUI framework.
 
@@ -17,6 +18,7 @@
 - [Complete API Reference](docs/API_REFERENCE.md)
 - [UI Bridge Integration Guide](docs/UI_BRIDGE.md)
 - [AIP Integration Guide](docs/AIP.md)
+- [WAF Integration Guide](docs/WAF.md)
 
 ## Quick start
 
@@ -38,6 +40,50 @@ int main() {
     }
 }
 ~~~
+
+## WAF — Built-in foundation (v0.4.0 development)
+
+The WAF is additive; existing v0.3.2 Shield, Rate Limiter, Logging, UI Bridge,
+and AIP interfaces remain available. The initial foundation provides a bounded
+RequestView, HTTP/1.1/2/3 host-adapter contracts, a module registry, deterministic
+policy evaluation, structural request/header validation, and custom engine
+replacement.
+
+The adapters consume requests already parsed by the host HTTP stack. They do
+not implement HTTP wire parsing, TCP, TLS, QUIC, HPACK, or QPACK. SQLi, XSS,
+path-traversal, multipart, file-upload, and resumable streaming inspection are
+not implemented in this development foundation and are not advertised as active
+protection. See [docs/WAF.md](docs/WAF.md) for the exact boundary and limitations.
+
+~~~cpp
+#include <minishield/waf.hpp>
+
+minishield::waf::WafFirewall firewall;
+if (!firewall.initialize()) return 1;
+// Inspect only host-parsed requests and enforce every non-Allow decision.
+~~~
+
+Fluent DSL is deferred until the module, policy, and lifecycle APIs stabilize.
+
+### WAF audit integration
+
+WAF audit is opt-in and reuses the existing Shield logger:
+
+~~~cpp
+#include <minishield/waf.hpp>
+
+ms::Shield shield;
+shield.log_to("logs/minishield.log");
+if (!shield.protect()) return 1;
+
+ms::waf::WafFirewall firewall;
+firewall.set_audit_sink(std::make_shared<ms::waf::ShieldAuditSink>(shield));
+if (!firewall.initialize()) return 1;
+~~~
+
+The Shield must outlive the audit sink and all request workers. Audit records
+contain decision metadata only; raw bodies and header values are never written.
+Audit write failures are counted separately and do not change WAF decisions.
 
 ## UI Bridge — connect your own GUI
 
@@ -157,6 +203,20 @@ Tests cover concurrent request logging and UI callback dispatch, bounded client 
 - Protect log files because they may contain client identifiers.
 - Use upstream network controls for volumetric traffic and shared/distributed rate limiting.
 - Restrict administrative GUI actions to trusted users. The UI Bridge does not provide authentication or authorization.
+
+### Trusted proxy management and HTTP framing checks
+
+The WAF includes an opt-in, configuration-time Proxy Trust Manager for bounded
+IPv4/IPv6 CIDR allowlists and X-Forwarded-For resolution. Forwarded values are
+ignored unless the immediate transport peer belongs to an explicitly trusted
+network; trusted chains are walked right-to-left and malformed, duplicate,
+overlong, or over-hop-limit metadata fails closed. HTTP header validation also
+checks duplicate or mismatched Host fields, duplicate/invalid Content-Length,
+body-length mismatches, and conflicting or unsupported Transfer-Encoding.
+
+This is not a TCP listener, reverse-proxy server, TLS terminator, or CONNECT
+tunnel implementation. The host supplies the transport peer and must apply the
+resolved address deliberately when creating a rate-limit identity.
 
 ## License
 

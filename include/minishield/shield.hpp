@@ -185,6 +185,21 @@ public:
         if (logger_) logger_->flush();
     }
 
+    // Called by the optional WAF audit adapter. No-op when logging is disabled.
+    void record_waf_event(std::string_view client_key,
+                          std::uint64_t request_id,
+                          std::string_view action,
+                          std::string_view risk,
+                          std::string_view module_id,
+                          std::uint32_t rule_id,
+                          std::uint16_t reason_code,
+                          std::uint8_t protocol) {
+        if (logger_) {
+            logger_->record_waf_event(client_key, request_id, action, risk,
+                                      module_id, rule_id, reason_code, protocol);
+        }
+    }
+
     [[nodiscard]] LoggingStatus logging_status() const noexcept {
         return logger_ ? logger_->status() : LoggingStatus{};
     }
