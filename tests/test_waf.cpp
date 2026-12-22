@@ -10,13 +10,15 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 
 namespace {
 int failures = 0;
 #define CHECK(condition) do { \
     if (!(condition)) { \
         std::cerr << "FAIL: " << __FILE__ << ':' << __LINE__ \
-                  << ": " #condition << '\\n'; \
+                  << ": " #condition << '\n'; \
         ++failures; \
     } \
 } while (false)
@@ -282,7 +284,7 @@ void test_audit_sink_records_metadata_only() {
     std::filesystem::remove(path, ec);
 
     {
-        Shield shield;
+        minishield::Shield shield;
         shield.log_to(path.string());
         CHECK(shield.protect());
 
@@ -362,9 +364,9 @@ int main() {
     test_audit_sink_records_metadata_only();
     test_audit_failure_does_not_change_decision();
     if (failures != 0) {
-        std::cerr << "MiniShield WAF tests failed: " << failures << '\\n';
+        std::cerr << "MiniShield WAF tests failed: " << failures << '\n';
         return 1;
     }
-    std::cout << "MiniShield WAF tests passed\\n";
+    std::cout << "MiniShield WAF tests passed\n";
     return 0;
 }
