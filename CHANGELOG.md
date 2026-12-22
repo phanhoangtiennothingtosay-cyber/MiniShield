@@ -10,6 +10,9 @@
 - Support custom module registration/replacement and complete custom engine replacement before initialization.
 - Add optional metadata-only WAF audit events and a ShieldAuditSink adapter that reuses the existing Shield/EventLogger file logger.
 - Add WAF contract tests and a dedicated integration guide.
+- Add bounded IPv4/IPv6 trusted-proxy CIDR management with right-to-left X-Forwarded-For resolution and fail-closed handling of ambiguous or malformed proxy metadata.
+- Harden HTTP framing validation against duplicate/mismatched Host, duplicate or invalid Content-Length, body-length mismatch, and Transfer-Encoding conflicts or unsupported codings.
+- Add independent proxy/framing regression tests to the Release, TSan, and ASan/UBSan test configurations.
 
 ### Compatibility
 - Keep the legacy Core Protection, Rate Limiter, Logging, UI Bridge, and AIP request-admission behavior/API compatible; add WAF audit recording through an opt-in extension.
