@@ -14,6 +14,7 @@ void ip_tests(){
     CHECK(IpAddress::parse("::",ip));CHECK(ip.to_string()=="::");
     CHECK(IpAddress::parse("::ffff:192.0.2.1",ip));CHECK(ip.to_string()=="::ffff:c000:201");
     CHECK(!IpAddress::parse("2001:::1",ip));CHECK(!IpAddress::parse("fe80::1%eth0",ip));
+    ProxyTrustManager zero_route;CHECK(zero_route.add_trusted_proxy("0.0.0.0/0"));
     IpCidr cidr;CHECK(IpCidr::parse("10.20.30.99/24",cidr));
     CHECK(IpAddress::parse("10.20.30.1",ip));CHECK(cidr.contains(ip));
     CHECK(IpAddress::parse("10.20.31.1",ip));CHECK(!cidr.contains(ip));
@@ -56,6 +57,9 @@ void framing_tests(){
     CHECK(engine.inspect(r).reason==ReasonCode::DuplicateHost);
     const std::array<HeaderView,2> dupcl{{{"content-length","3"},{"content-length","3"}}};r.headers=dupcl;
     CHECK(engine.inspect(r).reason==ReasonCode::DuplicateContentLength);
+    const std::array<HeaderView,2> mixed_case_cl{{{"content-length","3"},{"Content-Length","3"}}};
+    r.headers=mixed_case_cl;
+    CHECK(engine.inspect(r).reason==ReasonCode::DuplicateContentLength);
     const std::array<HeaderView,1> badcl{{{"content-length","3x"}}};r.headers=badcl;
     CHECK(engine.inspect(r).reason==ReasonCode::InvalidContentLength);
     const std::array<HeaderView,1> cl{{{"content-length","2"}}};r.headers=cl;r.body=BodyView{"abc",3,BodyState::Complete};
@@ -64,7 +68,10 @@ void framing_tests(){
     CHECK(engine.inspect(r).reason==ReasonCode::ConflictingMessageFraming);
     const std::array<HeaderView,1> unsupported{{{"transfer-encoding","gzip, chunked"}}};r.headers=unsupported;
     CHECK(engine.inspect(r).reason==ReasonCode::UnsupportedTransferEncoding);
-    const std::array<HeaderView,1> chunked{{{"transfer-encoding","Chunked"}}};r.headers=chunked;
+    const std::array<HeaderView,2> mixed_case_te{{{"transfer-encoding","chunked"},{"Transfer-Encoding","chunked"}}};
+    r.headers=mixed_case_te;
+    CHECK(engine.inspect(r).reason==ReasonCode::UnsupportedTransferEncoding);
+    const std::array<HeaderView,1> chunked{{{"Transfer-Encoding","Chunked"}}};r.headers=chunked;
     CHECK(engine.inspect(r).action==Action::Allow);
     auto h2=r;h2.version=HttpVersion::Http2;h2.stream=StreamMetadata{1,true,true,false};
     const std::array<HeaderView,1> legalte{{{"te","trailers"}}};h2.headers=legalte;CHECK(engine.inspect(h2).action==Action::Allow);
