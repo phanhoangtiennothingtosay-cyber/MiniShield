@@ -65,6 +65,53 @@ correlation only when the host has authenticated or otherwise validated that
 identity. Never treat an arbitrary forwarded-IP header as an authenticated
 client identity.
 
+## Audit and legacy Logging integration
+
+WAF audit is opt-in. WafFirewall accepts an IAuditSink before initialize().
+The public ShieldAuditSink adapter forwards structured WAF events into the
+existing Shield/EventLogger log file; it does not replace the existing
+rate-limit or request-admission event format.
+
+A WafAuditEvent contains request ID, protocol, action, risk, reason code, rule
+ID, module ID, header count, and body byte count. It never contains raw request
+body bytes or header values. The authenticated client key is included only
+when the host marks ClientIdentity as authenticated. The host supplies request
+IDs; MiniShield does not generate globally unique request identifiers.
+
+The logger sanitizes and bounds client/module labels, writes a distinct WAF
+record, and exposes write failures through the existing LoggingStatus counters.
+The audit sink is invoked synchronously and may run concurrently from request
+workers. Custom sinks must be thread-safe and must not retain event string_views.
+If a sink throws, WafFirewall increments audit_failures() and preserves the
+original WAF decision; audit failure never changes Allow, Monitor, Reject,
+Pending, or Error into another action.
+
+Example:
+
+~~~cpp
+#include <minishield/waf.hpp>
+#include <memory>
+
+int main() {
+    minishield::Shield shield;
+    shield.log_to("logs/minishield.log");
+    if (!shield.protect()) return 1;
+
+    minishield::waf::WafFirewall firewall;
+    auto sink = std::make_shared<minishield::waf::ShieldAuditSink>(shield);
+    if (!firewall.set_audit_sink(sink)) return 2;
+    if (!firewall.initialize()) return 3;
+
+    // Keep shield alive until firewall workers have stopped.
+    // Each RequestView should carry a host-generated request_id.
+    firewall.shutdown();
+    return 0;
+}
+~~~
+
+The Shield must outlive ShieldAuditSink and all request workers. Configure the
+sink before initialize(); do not replace it while inspect() is running.
+
 ## Default limits
 
 | Field | Default |

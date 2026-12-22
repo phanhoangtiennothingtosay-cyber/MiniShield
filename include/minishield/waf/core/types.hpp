@@ -41,6 +41,7 @@ struct RequestView {
     BodyView body;
     ClientIdentity client;
     StreamMetadata stream;
+    std::uint64_t request_id = 0;
     bool parser_validated = false;
 };
 struct WafLimits {

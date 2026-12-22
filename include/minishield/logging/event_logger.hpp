@@ -73,6 +73,37 @@ public:
         }
     }
 
+    // WAF audit writes metadata only; raw bodies and header values are never logged.
+    void record_waf_event(std::string_view client_key,
+                          std::uint64_t request_id,
+                          std::string_view action,
+                          std::string_view risk,
+                          std::string_view module_id,
+                          std::uint32_t rule_id,
+                          std::uint16_t reason_code,
+                          std::uint8_t protocol) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto wall_seconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto epoch = std::max<std::int64_t>(wall_seconds, last_epoch_second_);
+        last_epoch_second_ = epoch;
+        const auto stamp = timestamp(std::chrono::system_clock::time_point{
+            std::chrono::seconds{epoch}});
+        const auto client = sanitize(client_key);
+        const auto safe_action = sanitize(action);
+        const auto safe_risk = sanitize(risk);
+        const auto safe_module = sanitize(module_id);
+        (void)writer_.write_line(
+            stamp + "\tWAF\t" + client +
+            "\trequest_id=" + std::to_string(request_id) +
+            "\tprotocol=" + std::to_string(protocol) +
+            "\taction=" + safe_action +
+            "\trisk=" + safe_risk +
+            "\tmodule=" + safe_module +
+            "\trule=" + std::to_string(rule_id) +
+            "\treason=" + std::to_string(reason_code));
+    }
+
     void flush() {
         std::lock_guard<std::mutex> lock(mutex_);
         write_timeline(timeline_.flush());

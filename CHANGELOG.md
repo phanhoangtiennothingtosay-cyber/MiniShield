@@ -8,10 +8,11 @@
 - Add a module interface, configuration-time registry, deterministic policy combiner, and fail-closed built-in engine lifecycle.
 - Add built-in request-structure and regular-header validation modules.
 - Support custom module registration/replacement and complete custom engine replacement before initialization.
+- Add optional metadata-only WAF audit events and a ShieldAuditSink adapter that reuses the existing Shield/EventLogger file logger.
 - Add WAF contract tests and a dedicated integration guide.
 
 ### Compatibility
-- Keep the legacy Core Protection, Rate Limiter, Logging, UI Bridge, and AIP implementations unchanged.
+- Keep the legacy Core Protection, Rate Limiter, Logging, UI Bridge, and AIP request-admission behavior/API compatible; add WAF audit recording through an opt-in extension.
 - Defer Fluent DSL until the WAF module and policy interfaces stabilize.
 
 ### Scope and limitations

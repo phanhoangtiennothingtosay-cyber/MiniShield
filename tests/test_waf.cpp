@@ -1,4 +1,8 @@
 #include <minishield/waf.hpp>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <utility>
 #include <array>
 #include <iostream>
 #include <memory>
@@ -6,14 +10,13 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 
 namespace {
 int failures = 0;
 #define CHECK(condition) do { \
     if (!(condition)) { \
         std::cerr << "FAIL: " << __FILE__ << ':' << __LINE__ \
-                  << ": " #condition << '\n'; \
+                  << ": " #condition << '\\n'; \
         ++failures; \
     } \
 } while (false)
@@ -78,6 +81,13 @@ public:
     }
 private:
     bool ready_ = false;
+};
+
+class ThrowingAuditSink final : public minishield::waf::IAuditSink {
+public:
+    void record(const minishield::waf::WafAuditEvent&) override {
+        throw std::runtime_error("audit sink failure");
+    }
 };
 
 class InvalidDecisionEngine final : public minishield::waf::IWafEngine {
@@ -177,7 +187,7 @@ void test_builtin_waf_decisions() {
     CHECK(engine.inspect(valid).action == Action::Pending);
 
     const std::array<HeaderView, 1> bad_headers{{
-        {"host", "ok\r\nInjected: yes"}}};
+        {"host", "ok\\r\\nInjected: yes"}}};
     valid = make_request(HttpVersion::Http11, bad_headers);
     CHECK(engine.inspect(valid).action == Action::Reject);
 
@@ -264,6 +274,63 @@ void test_module_registry_and_failure_policy() {
     deterministic_engine.shutdown();
 }
 
+void test_audit_sink_records_metadata_only() {
+    using namespace minishield::waf;
+    const auto path = std::filesystem::temp_directory_path() /
+                      "minishield-waf-audit-test.log";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    {
+        Shield shield;
+        shield.log_to(path.string());
+        CHECK(shield.protect());
+
+        WafFirewall firewall;
+        CHECK(firewall.set_audit_sink(
+            std::make_shared<ShieldAuditSink>(shield)));
+        CHECK(firewall.initialize());
+
+        RequestView request = make_request();
+        request.request_id = 4242;
+        const std::string private_body = "waf-private-body-marker";
+        request.body = BodyView{
+            private_body, private_body.size(), BodyState::Complete
+        };
+
+        const auto decision = firewall.inspect(request);
+        CHECK(decision.action == Action::Allow);
+        CHECK(!firewall.set_audit_sink(nullptr));
+        firewall.shutdown();
+        shield.flush_logs();
+
+        std::ifstream input(path, std::ios::binary);
+        const std::string log_data(
+            (std::istreambuf_iterator<char>(input)),
+            std::istreambuf_iterator<char>());
+        CHECK(log_data.find("\tWAF\t") != std::string::npos);
+        CHECK(log_data.find("request_id=4242") != std::string::npos);
+        CHECK(log_data.find("action=ALLOW") != std::string::npos);
+        CHECK(log_data.find("module=builtin") != std::string::npos);
+        CHECK(log_data.find(private_body) == std::string::npos);
+    }
+
+    std::filesystem::remove(path, ec);
+}
+
+void test_audit_failure_does_not_change_decision() {
+    using namespace minishield::waf;
+    WafFirewall firewall;
+    CHECK(firewall.set_audit_sink(std::make_shared<ThrowingAuditSink>()));
+    CHECK(firewall.initialize());
+
+    const RequestView request = make_request();
+    const auto decision = firewall.inspect(request);
+    CHECK(decision.action == Action::Allow);
+    CHECK(firewall.audit_failures() == 1);
+    firewall.shutdown();
+}
+
 void test_custom_engine_and_fail_closed_lifecycle() {
     using namespace minishield::waf;
     const RequestView request = make_request();
@@ -292,10 +359,12 @@ int main() {
     test_builtin_waf_decisions();
     test_module_registry_and_failure_policy();
     test_custom_engine_and_fail_closed_lifecycle();
+    test_audit_sink_records_metadata_only();
+    test_audit_failure_does_not_change_decision();
     if (failures != 0) {
         std::cerr << "MiniShield WAF tests failed: " << failures << '\\n';
         return 1;
     }
-    std::cout << "MiniShield WAF tests passed\n";
+    std::cout << "MiniShield WAF tests passed\\n";
     return 0;
 }
