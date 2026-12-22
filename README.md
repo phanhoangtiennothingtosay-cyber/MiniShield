@@ -207,3 +207,18 @@ Tests cover concurrent request logging and UI callback dispatch, bounded client 
 ## License
 
 Apache-2.0. See LICENSE.
+
+ 
+### Trusted proxy management and HTTP framing checks
+
+The WAF includes an opt-in, configuration-time Proxy Trust Manager for bounded
+IPv4/IPv6 CIDR allowlists and X-Forwarded-For resolution. Forwarded values are
+ignored unless the immediate transport peer belongs to an explicitly trusted
+network; trusted chains are walked right-to-left and malformed, duplicate,
+overlong, or over-hop-limit metadata fails closed. HTTP header validation also
+checks duplicate or mismatched Host fields, duplicate/invalid Content-Length,
+body-length mismatches, and conflicting or unsupported Transfer-Encoding.
+
+This is not a TCP listener, reverse-proxy server, TLS terminator, or CONNECT
+tunnel implementation. The host supplies the transport peer and must apply the
+resolved address deliberately when creating a rate-limit identity.
