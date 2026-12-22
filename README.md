@@ -125,6 +125,8 @@ cmake --build build --parallel 1
 ctest --test-dir build --output-on-failure
 ~~~
 
+The Unix-only `MiniShieldLocalhostLoad1MTests` target sends exactly 1,000,000 HTTP/1.1 requests over persistent TCP connections to `127.0.0.1`. It uses four concurrent connections and batches of 128 requests. The test parses each request server-side, calls `Shield::admit()`, and checks that client-observed HTTP 204/429 responses exactly match MiniShield statistics. The fixed test policy accepts 10,000 requests and rate-limits 990,000. This is a local functional/throughput benchmark only, not an Internet-facing server test, distributed-load test, or evidence of DDoS mitigation. It is labelled `load` and runs in the normal Release CTest suite; sanitizer CI jobs exclude this throughput benchmark.
+
 ThreadSanitizer build (GCC or Clang):
 
 ~~~bash
