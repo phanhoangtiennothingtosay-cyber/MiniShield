@@ -14,6 +14,7 @@
 - AIP policy generation and declared access-surface reporting.
 - Monotonic per-session audit sequence and process-unique default session correlation IDs.
 - Security regression tests for fail-closed configuration, AIP receipts, UI authorization, callback concurrency, client churn and log encoding.
+- Unix loopback HTTP benchmark transferring 1,000,000 HTTP/1.1 requests over four persistent TCP connections, with response/statistics cross-checks.
 
 ## [0.3.1] - Unreleased
 
