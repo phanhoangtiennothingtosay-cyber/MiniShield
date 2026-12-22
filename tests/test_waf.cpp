@@ -189,7 +189,7 @@ void test_builtin_waf_decisions() {
     CHECK(engine.inspect(valid).action == Action::Pending);
 
     const std::array<HeaderView, 1> bad_headers{{
-        {"host", "ok\\r\\nInjected: yes"}}};
+        {"host", "ok\r\nInjected: yes"}}};
     valid = make_request(HttpVersion::Http11, bad_headers);
     CHECK(engine.inspect(valid).action == Action::Reject);
 
