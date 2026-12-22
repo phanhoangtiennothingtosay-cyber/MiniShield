@@ -204,11 +204,6 @@ Tests cover concurrent request logging and UI callback dispatch, bounded client 
 - Use upstream network controls for volumetric traffic and shared/distributed rate limiting.
 - Restrict administrative GUI actions to trusted users. The UI Bridge does not provide authentication or authorization.
 
-## License
-
-Apache-2.0. See LICENSE.
-
- 
 ### Trusted proxy management and HTTP framing checks
 
 The WAF includes an opt-in, configuration-time Proxy Trust Manager for bounded
@@ -222,3 +217,7 @@ body-length mismatches, and conflicting or unsupported Transfer-Encoding.
 This is not a TCP listener, reverse-proxy server, TLS terminator, or CONNECT
 tunnel implementation. The host supplies the transport peer and must apply the
 resolved address deliberately when creating a rate-limit identity.
+
+## License
+
+Apache-2.0. See LICENSE.
