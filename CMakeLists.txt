@@ -37,6 +37,9 @@ if(MINISHIELD_BUILD_TESTS)
     add_executable(minishield_waf_tests tests/test_waf.cpp)
     target_link_libraries(minishield_waf_tests PRIVATE MiniShield Threads::Threads)
 
+    add_executable(minishield_proxy_tests tests/test_proxy.cpp)
+    target_link_libraries(minishield_proxy_tests PRIVATE MiniShield Threads::Threads)
+
     add_executable(minishield_load_10k_tests tests/test_load_10k.cpp)
     target_link_libraries(minishield_load_10k_tests PRIVATE MiniShield Threads::Threads)
 
@@ -95,7 +98,8 @@ if(MINISHIELD_BUILD_TESTS)
                         minishield_tests
                         minishield_aip_tests
                         minishield_ui_tests
-                        minishield_waf_tests)
+                        minishield_waf_tests
+                        minishield_proxy_tests)
                     target_compile_options(${test_target} PRIVATE
                         -fsanitize=thread -fno-omit-frame-pointer -g
                     )
@@ -119,6 +123,7 @@ if(MINISHIELD_BUILD_TESTS)
     add_test(NAME MiniShieldAIPTests COMMAND minishield_aip_tests)
     add_test(NAME MiniShieldUITests COMMAND minishield_ui_tests)
     add_test(NAME MiniShieldWAFTests COMMAND minishield_waf_tests)
+    add_test(NAME MiniShieldProxyTests COMMAND minishield_proxy_tests)
     add_test(NAME MiniShieldLoad10kTests COMMAND minishield_load_10k_tests)
 
     if(UNIX)
