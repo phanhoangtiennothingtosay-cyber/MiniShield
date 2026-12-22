@@ -34,6 +34,9 @@ if(MINISHIELD_BUILD_TESTS)
     add_executable(minishield_ui_tests tests/test_ui.cpp)
     target_link_libraries(minishield_ui_tests PRIVATE MiniShield Threads::Threads)
 
+    add_executable(minishield_load_10k_tests tests/test_load_10k.cpp)
+    target_link_libraries(minishield_load_10k_tests PRIVATE MiniShield Threads::Threads)
+
     if(MINISHIELD_ENABLE_TSAN)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             # A successful link does not guarantee that the host's TSan runtime
@@ -102,4 +105,5 @@ if(MINISHIELD_BUILD_TESTS)
     add_test(NAME MiniShieldTests COMMAND minishield_tests)
     add_test(NAME MiniShieldAIPTests COMMAND minishield_aip_tests)
     add_test(NAME MiniShieldUITests COMMAND minishield_ui_tests)
+    add_test(NAME MiniShieldLoad10kTests COMMAND minishield_load_10k_tests)
 endif()
