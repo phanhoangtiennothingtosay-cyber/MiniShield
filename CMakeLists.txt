@@ -18,7 +18,16 @@ target_include_directories(MiniShield
 target_compile_features(MiniShield INTERFACE cxx_std_20)
 
 option(MINISHIELD_BUILD_TESTS "Build MiniShield tests" ON)
+option(MINISHIELD_ENABLE_ASAN "Build tests with AddressSanitizer" OFF)
+option(MINISHIELD_ENABLE_UBSAN "Build tests with UndefinedBehaviorSanitizer" OFF)
 option(MINISHIELD_ENABLE_TSAN "Build tests with ThreadSanitizer" OFF)
+
+if(MINISHIELD_ENABLE_TSAN AND
+   (MINISHIELD_ENABLE_ASAN OR MINISHIELD_ENABLE_UBSAN))
+    message(FATAL_ERROR
+        "TSan cannot be combined with ASan or UBSan in this configuration."
+    )
+endif()
 
 if(MINISHIELD_BUILD_TESTS)
     enable_testing()
@@ -50,6 +59,45 @@ if(MINISHIELD_BUILD_TESTS)
         target_link_libraries(minishield_localhost_load_1m_tests
             PRIVATE MiniShield Threads::Threads
         )
+    endif()
+
+    # Keep sanitizer coverage aligned with the existing TSan core suite.
+    # Synthetic load/throughput executables remain outside sanitizer instrumentation.
+    set(MINISHIELD_SANITIZER_TARGETS
+        minishield_tests
+        minishield_aip_tests
+        minishield_ui_tests
+        minishield_waf_tests
+        minishield_proxy_tests
+    )
+
+    if(MINISHIELD_ENABLE_ASAN OR MINISHIELD_ENABLE_UBSAN)
+        if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            message(FATAL_ERROR "ASan/UBSan requires GCC or Clang.")
+        endif()
+
+        set(_MINISHIELD_SANITIZER_FLAGS)
+
+        if(MINISHIELD_ENABLE_ASAN)
+            list(APPEND _MINISHIELD_SANITIZER_FLAGS -fsanitize=address)
+        endif()
+
+        if(MINISHIELD_ENABLE_UBSAN)
+            list(APPEND _MINISHIELD_SANITIZER_FLAGS -fsanitize=undefined)
+        endif()
+
+        foreach(test_target IN LISTS MINISHIELD_SANITIZER_TARGETS)
+            target_compile_options(${test_target} PRIVATE
+                ${_MINISHIELD_SANITIZER_FLAGS}
+                -fno-omit-frame-pointer
+                -g
+            )
+            target_link_options(${test_target} PRIVATE
+                ${_MINISHIELD_SANITIZER_FLAGS}
+            )
+        endforeach()
+
+        message(STATUS "MiniShield ASan/UBSan instrumentation enabled")
     endif()
 
     if(MINISHIELD_ENABLE_TSAN)
@@ -94,12 +142,7 @@ if(MINISHIELD_BUILD_TESTS)
 
             if(MINISHIELD_TSAN_RUNTIME_WORKS)
                 message(STATUS "ThreadSanitizer runtime probe passed; enabling TSan instrumentation")
-                foreach(test_target IN ITEMS
-                        minishield_tests
-                        minishield_aip_tests
-                        minishield_ui_tests
-                        minishield_waf_tests
-                        minishield_proxy_tests)
+                foreach(test_target IN LISTS MINISHIELD_SANITIZER_TARGETS)
                     target_compile_options(${test_target} PRIVATE
                         -fsanitize=thread -fno-omit-frame-pointer -g
                     )
