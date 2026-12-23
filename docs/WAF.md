@@ -33,6 +33,14 @@ header availability, and stream metadata. They do not independently prove
 that the host parser is correct. The host must set parser_validated only after
 its own parser accepts the request. Never mark untrusted raw bytes as validated.
 
+The built-in RequestGuard rejects unknown or unsupported HttpVersion enum values,
+and rejects undefined BodyState values with Error; invalid enum states never
+fall through to Allow. The built-in HeaderValidationModule independently
+requires exactly one non-empty Host field for HTTP/1.1, even when
+parser_validated is true. Missing or whitespace-only Host values are rejected.
+The host parser remains responsible for complete request-target and authority
+syntax validation.
+
 For HTTP/2 and HTTP/3, pseudo-headers must be mapped to the dedicated RequestView
 fields (method, scheme, authority, and target). The ordinary header array must
 contain only regular fields. Host adapters remain responsible for protocol

@@ -89,8 +89,15 @@ public:
         const RequestView& r, const InspectionContext& c) const override {
         const auto& l = c.limits;
         if (!r.parser_validated) return detail::error(ReasonCode::ParserNotValidated);
-        if (r.version == HttpVersion::Unknown)
-            return detail::error(ReasonCode::UnknownProtocol);
+        switch (r.version) {
+            case HttpVersion::Http11:
+            case HttpVersion::Http2:
+            case HttpVersion::Http3:
+                break;
+            case HttpVersion::Unknown:
+            default:
+                return detail::error(ReasonCode::UnknownProtocol);
+        }
         if (r.stream.reset) return detail::error(ReasonCode::StreamReset);
 
         if (r.version == HttpVersion::Http11 &&
@@ -173,6 +180,8 @@ public:
                 break;
             case BodyState::Truncated:
                 return detail::error(ReasonCode::BodyTruncated);
+            default:
+                return detail::error(ReasonCode::InvalidBodyState);
         }
         return {};
     }
@@ -231,6 +240,12 @@ public:
             }
         }
         if (host_count > 1) return detail::reject(ReasonCode::DuplicateHost, 2011);
+        if (r.version == HttpVersion::Http11) {
+            if (host_count == 0)
+                return detail::reject(ReasonCode::MissingHost, 2019);
+            if (detail::trim_ows(host_value).empty())
+                return detail::reject(ReasonCode::InvalidHost, 2020);
+        }
         if (host_count == 1 && !r.authority.empty() &&
             !detail::ascii_iequal(detail::trim_ows(host_value), r.authority))
             return detail::reject(ReasonCode::HostAuthorityMismatch, 2012);

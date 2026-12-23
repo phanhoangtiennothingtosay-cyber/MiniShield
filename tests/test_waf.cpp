@@ -117,7 +117,14 @@ minishield::waf::RequestView make_request(
     request.scheme = "https";
     request.authority = "example.test";
     request.target = "/";
-    request.headers = headers;
+    if (headers.empty() && version == HttpVersion::Http11) {
+        static constexpr std::array<HeaderView, 1> default_h1_headers{{
+            {"host", "example.test"}
+        }};
+        request.headers = std::span<const HeaderView>(default_h1_headers);
+    } else {
+        request.headers = headers;
+    }
     request.body = BodyView{};
     request.client = ClientIdentity{"test-client", true};
     request.parser_validated = true;
@@ -174,6 +181,33 @@ void test_builtin_waf_decisions() {
 
     auto valid = make_request(HttpVersion::Http11, headers);
     CHECK(engine.inspect(valid).action == Action::Allow);
+
+    // Undefined enum values must never fall through to an Allow decision.
+    auto invalid_version = make_request(HttpVersion::Http11, headers);
+    invalid_version.version = static_cast<HttpVersion>(0xFFU);
+    const auto invalid_version_result = engine.inspect(invalid_version);
+    CHECK(invalid_version_result.action == Action::Error);
+    CHECK(invalid_version_result.reason == ReasonCode::UnknownProtocol);
+
+    auto invalid_body_state = make_request(HttpVersion::Http11, headers);
+    invalid_body_state.body = BodyView{{}, 0, static_cast<BodyState>(0xFFU)};
+    const auto invalid_body_result = engine.inspect(invalid_body_state);
+    CHECK(invalid_body_result.action == Action::Error);
+    CHECK(invalid_body_result.reason == ReasonCode::InvalidBodyState);
+
+    // HTTP/1.1 requires exactly one non-empty Host field, independently of
+    // the caller's parser_validated flag.
+    auto missing_host = make_request(HttpVersion::Http11);
+    missing_host.headers = {};
+    const auto missing_host_result = engine.inspect(missing_host);
+    CHECK(missing_host_result.action == Action::Reject);
+    CHECK(missing_host_result.reason == ReasonCode::MissingHost);
+
+    const std::array<HeaderView, 1> empty_host{{{"host", "   "}}};
+    auto empty_host_request = make_request(HttpVersion::Http11, empty_host);
+    const auto empty_host_result = engine.inspect(empty_host_request);
+    CHECK(empty_host_result.action == Action::Reject);
+    CHECK(empty_host_result.reason == ReasonCode::InvalidHost);
 
     const std::string long_target(9000, 'a');
     valid.target = long_target;

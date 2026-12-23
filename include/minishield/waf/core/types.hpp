@@ -19,7 +19,9 @@ enum class ReasonCode : std::uint16_t {
     ModuleReportedError, EngineUnavailable, EngineException, InvalidEngineDecision,
     MissingScheme, MissingAuthority, DuplicateHost, HostAuthorityMismatch,
     DuplicateContentLength, InvalidContentLength, ContentLengthMismatch,
-    ConflictingMessageFraming, UnsupportedTransferEncoding, InvalidTeHeader
+    ConflictingMessageFraming, UnsupportedTransferEncoding, InvalidTeHeader,
+    // Appended to preserve the numeric values of all existing reason codes.
+    InvalidBodyState, MissingHost, InvalidHost
 };
 
 // Non-owning views. Referenced storage must remain alive and immutable until
