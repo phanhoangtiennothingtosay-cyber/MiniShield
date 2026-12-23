@@ -173,6 +173,29 @@ ctest --test-dir build --output-on-failure
 
 The Unix-only `MiniShieldLocalhostLoad1MTests` target sends exactly 1,000,000 HTTP/1.1 requests over persistent TCP connections to `127.0.0.1`. It uses four concurrent connections and batches of 128 requests. The test parses each request server-side, calls `Shield::admit()`, and checks that client-observed HTTP 204/429 responses exactly match MiniShield statistics. The fixed test policy accepts 10,000 requests and rate-limits 990,000. This is a local functional/throughput benchmark only, not an Internet-facing server test, distributed-load test, or evidence of DDoS mitigation. It is labelled `load` and runs in the normal Release CTest suite; sanitizer CI jobs exclude this throughput benchmark.
 
+AddressSanitizer + UndefinedBehaviorSanitizer build (GCC or Clang):
+
+~~~bash
+cmake -S . -B build-asan-ubsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DMINISHIELD_ENABLE_ASAN=ON -DMINISHIELD_ENABLE_UBSAN=ON
+cmake --build build-asan-ubsan --parallel 1
+ctest --test-dir build-asan-ubsan --output-on-failure
+~~~
+
+ASan and UBSan can be enabled independently or together. CMake applies their
+compile and link instrumentation to the five core test executables. The synthetic
+load/throughput executables remain uninstrumented and still run in the CTest
+suite. A successful build alone is not a sanitizer pass: the instrumented tests
+must execute successfully. Unsupported sanitizer runtimes are not silently
+treated as instrumented test runs. TSan cannot be combined with ASan or UBSan
+in one build directory.
+
+To verify that the compiler commands contain the instrumentation flags:
+
+~~~bash
+ninja -C build-asan-ubsan -t commands | grep -- '-fsanitize='
+~~~
+
 ThreadSanitizer build (GCC or Clang):
 
 ~~~bash
